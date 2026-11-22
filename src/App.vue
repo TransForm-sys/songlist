@@ -84,8 +84,6 @@ const posterUrl = computed(() => (meta.value.background ?? '').trim())
  */
 const canUseVideo = ref(false)
 const videoFailed = ref(false)
-/** 视频真的开始播了 —— 用来把兜底的模糊层淡出（否则它会盖住视频） */
-const videoReady = ref(false)
 const showVideoBg = computed(
   () => Boolean(videoUrl.value) && canUseVideo.value && !videoFailed.value,
 )
@@ -204,19 +202,18 @@ onMounted(() => {
       preload="metadata"
       disablepictureinpicture
       data-testid="stage-video"
-      @canplay="videoReady = true"
       @error="videoFailed = true"
     />
     <!--
       没有背景图时的兜底：拿头像做一层模糊底图，别让左侧是块死黑。
-      注意两点：
-      · 有背景图时不渲染（背景图本身就是底）
-      · 有视频且视频已经能播时淡出 —— 否则它会盖在视频上面（模糊层在 DOM 里排在后面）
+      规则：
+      · 有背景图 → 不渲染（背景图本身就是底）
+      · 正在用视频 → 也不渲染（否则这层会盖在视频上：它 brightness 偏高，
+        浅色主题下会把整屏洗白，还会在画面上糊一团深色污渍）
     -->
     <div
-      v-if="!stageBgStyle.backgroundImage && avatarUrl"
+      v-if="!stageBgStyle.backgroundImage && avatarUrl && !showVideoBg"
       class="stage-blur"
-      :class="{ 'is-hidden': showVideoBg && videoReady }"
       :style="{ backgroundImage: `url('${avatarUrl}')` }"
     />
     <div class="stage-mask" />

@@ -73,11 +73,11 @@
 }
 
 :root[data-theme='light'] .stage-mask {
-  background: linear-gradient(90deg, #f4f4f300 36%, #f4f4f370 70%, #f4f4f3c8 100%);
+  background: linear-gradient(90deg, #f4f4f300 44%, #f4f4f32e 72%, #f4f4f35c 100%);
 }
 
 :root[data-theme='light'][data-side='left'] .stage-mask {
-  background: linear-gradient(270deg, #f4f4f300 36%, #f4f4f370 70%, #f4f4f3c8 100%);
+  background: linear-gradient(270deg, #f4f4f300 44%, #f4f4f32e 72%, #f4f4f35c 100%);
 }
 
 /* ---------------------------- 侧栏 ---------------------------- */
@@ -107,7 +107,7 @@
 }
 
 :root[data-theme='light'] .side {
-  background: linear-gradient(90deg, #f4f4f300 0%, #f4f4f3a8 26%, #f4f4f3d6 62%, #f4f4f3e8 100%);
+  background: linear-gradient(90deg, #f4f4f300 0%, #f4f4f3a8 7%, #f4f4f3ee 26%, #f4f4f3fb 100%);
 }
 
 :root[data-theme='light'][data-side='left'] .side {
@@ -775,7 +775,7 @@ body.is-filter-open {
   }
 
   :root[data-theme='light'] .side {
-    background: linear-gradient(180deg, #f4f4f3b0 0%, #f4f4f3d6 100%);
+    background: linear-gradient(180deg, #f4f4f3c8 0%, #f4f4f3ea 100%);
   }
 
   .side-head {
@@ -883,11 +883,11 @@ body.is-filter-open {
 }
 
 :root[data-theme='light'] .stage.has-video .stage-mask {
-  background: linear-gradient(90deg, #f4f4f300 32%, #f4f4f382 68%, #f4f4f3d2 100%);
+  background: linear-gradient(90deg, #f4f4f300 40%, #f4f4f338 70%, #f4f4f366 100%);
 }
 
 :root[data-theme='light'][data-side='left'] .stage.has-video .stage-mask {
-  background: linear-gradient(270deg, #f4f4f300 32%, #f4f4f382 68%, #f4f4f3d2 100%);
+  background: linear-gradient(270deg, #f4f4f300 40%, #f4f4f338 70%, #f4f4f366 100%);
 }
 /* 视频接管背景后，把兜底模糊层淡出 */
 .stage-blur.is-hidden {
