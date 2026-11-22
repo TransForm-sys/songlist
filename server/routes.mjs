@@ -170,7 +170,10 @@ export function createApi({ db, config }) {
         notice: settings.notice,
         background: settings.background,
         backgroundPosition: settings.backgroundPosition,
+        backgroundPositionX: settings.backgroundPositionX,
         backgroundVideo: settings.backgroundVideo,
+        backgroundLight: settings.backgroundLight,
+        backgroundVideoLight: settings.backgroundVideoLight,
       },
       songs: listAllSongs(db).map((song) => ({
         id: song.id,

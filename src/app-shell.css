@@ -40,6 +40,36 @@
 }
 
 /*
+ * 深浅色各一层背景（DOM 里 light 在上），切主题时交叉淡入淡出。
+ * 不是硬切，所以不会出现"暗图闪一下再变亮图"的割裂感。
+ */
+.stage-bg {
+  transition: opacity 0.5s ease;
+}
+
+.stage-bg.is-light-layer {
+  /* 这层只负责盖住下面的暗色图，自身不能带底色 */
+  background-color: transparent;
+  opacity: 1;
+}
+
+/* 暗色主题下把浅色层藏起来 */
+:root[data-theme='dark'] .stage-bg.is-light-layer {
+  opacity: 0;
+}
+
+/* 浅色主题下把暗色层藏起来 —— 除非只有一张图（两层共用），那就得留着 */
+:root[data-theme='light'] .stage-bg.is-dark-layer:not(.is-shared) {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-bg {
+    transition: none;
+  }
+}
+
+/*
  * 连背景图都没有、但有头像时：拿头像放大模糊当底图。
  * 比纯黑好看，也比再让用户多传一张图省事。
  */
@@ -107,7 +137,7 @@
 }
 
 :root[data-theme='light'] .side {
-  background: linear-gradient(90deg, #f4f4f300 0%, #f4f4f3a8 7%, #f4f4f3ee 26%, #f4f4f3fb 100%);
+  background: linear-gradient(90deg, #f4f4f300 0%, #f4f4f3eb 4%, #f4f4f3f8 100%);
 }
 
 :root[data-theme='light'][data-side='left'] .side {

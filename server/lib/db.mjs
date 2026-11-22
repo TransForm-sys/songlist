@@ -159,12 +159,20 @@ export const DEFAULT_SETTINGS = {
   background: '',
   /** 背景图裁切焦点：top / center / bottom（竖构图插画宽屏会被裁，用它保住头或脚） */
   backgroundPosition: 'top',
+  /** 背景图水平焦点：left / center / right（侧栏在右时选 right，把主体挪到左边） */
+  backgroundPositionX: 'center',
   /**
    * 背景视频（.mp4 / .webm）。填了就优先用视频当背景，background 那张图退化成
    * 视频的 poster（首帧出来前先显示它）。
    * 只在宽屏加载 —— 手机上放视频费流量、费电，而且 iOS 会限制自动播放。
    */
   backgroundVideo: '',
+  /**
+   * 浅色主题专用的背景图 / 背景视频。留空就沿用上面那套（暗色的），
+   * 这样只传一张图的用户行为不变。
+   */
+  backgroundLight: '',
+  backgroundVideoLight: '',
 }
 
 export function getSettings(db) {

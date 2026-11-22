@@ -171,7 +171,10 @@ async function loadFromApi(): Promise<boolean> {
     // 背景图只从接口来（静态 list.txt 里没有这个字段）
     background: payload.meta?.background ?? '',
     backgroundPosition: payload.meta?.backgroundPosition ?? 'top',
+    backgroundPositionX: payload.meta?.backgroundPositionX ?? 'center',
     backgroundVideo: payload.meta?.backgroundVideo ?? '',
+    backgroundLight: payload.meta?.backgroundLight ?? '',
+    backgroundVideoLight: payload.meta?.backgroundVideoLight ?? '',
   }
   dataSource.value = 'api'
   return true
@@ -222,7 +225,10 @@ async function load() {
       police: '',
       background: '',
       backgroundPosition: 'top',
+      backgroundPositionX: 'center',
       backgroundVideo: '',
+      backgroundLight: '',
+      backgroundVideoLight: '',
     }
     dataSource.value = 'static'
     status.value = 'ready'

@@ -17,6 +17,12 @@ const bgPositionOptions = [
   { value: 'bottom', label: '保住下方' },
 ]
 
+const bgPositionXOptions = [
+  { value: 'center', label: '居中（默认）' },
+  { value: 'right', label: '靠右（人物往左挪，侧栏不挡人）' },
+  { value: 'left', label: '靠左（人物往右挪）' },
+]
+
 const { show, error } = useAdminToast()
 
 const loading = ref(true)
@@ -32,7 +38,10 @@ const emptySettings = (): SiteSettings => ({
   notice: '',
   background: '',
   backgroundPosition: 'top',
+  backgroundPositionX: 'center',
   backgroundVideo: '',
+  backgroundLight: '',
+  backgroundVideoLight: '',
 })
 
 const form = reactive<SiteSettings>(emptySettings())
@@ -179,17 +188,28 @@ onMounted(() => void load())
         <div class="adm-card-head">
           <div>
             <h3>背景与外观</h3>
-            <p>全屏背景图用于侧栏式布局；不传就用渐变底色</p>
+            <p>深浅色可以各用一套背景；哪一套留空就沿用另一套</p>
           </div>
         </div>
 
         <div class="adm-view">
           <ImagePicker
             v-model="form.background"
-            label="全屏背景图"
+            label="暗色主题 · 全屏背景图"
             shape="wide"
             data-testid="settings-background"
           />
+
+          <ImagePicker
+            v-model="form.backgroundLight"
+            label="浅色主题 · 全屏背景图"
+            shape="wide"
+            data-testid="settings-background-light"
+          />
+          <span class="adm-hint">
+            浅色这张留空就沿用暗色那张（旧行为不变）。建议浅色配明亮、低对比的图，
+            深色配暗调图 —— 切换主题时两层会交叉淡入淡出，不会硬切。
+          </span>
 
           <label class="adm-field">
             <span class="adm-label">背景图焦点（竖构图插画在宽屏会被裁切）</span>
@@ -201,9 +221,25 @@ onMounted(() => void load())
             <span class="adm-hint">建议竖构图人像选「保住上方」</span>
           </label>
 
-          <VideoPicker v-model="form.backgroundVideo" label="背景视频（有就用它，优先于背景图）" />
+          <label class="adm-field">
+            <span class="adm-label">背景图水平焦点</span>
+            <AdminSelect
+              v-model="form.backgroundPositionX"
+              :options="bgPositionXOptions"
+              testid="settings-bg-pos-x"
+            />
+            <span class="adm-hint">
+              侧栏在右边时选「靠右」，会把画面里的人物往左挪（裁掉右侧天空），避免被面板挡住
+            </span>
+          </label>
+
+          <VideoPicker v-model="form.backgroundVideo" label="暗色主题 · 背景视频（优先于背景图）" />
+          <VideoPicker
+            v-model="form.backgroundVideoLight"
+            label="浅色主题 · 背景视频（留空沿用上面那个）"
+          />
           <span class="adm-hint">
-            传了视频就优先播视频，背景图会退化成视频封面（首帧出来前先显示它）。
+            传了视频就优先播视频，对应主题的背景图会退化成视频封面（首帧出来前先显示它）。
             只在宽屏播放；手机上只用背景图 —— 省流量，也避开 iOS 的自动播放限制。
           </span>
         </div>

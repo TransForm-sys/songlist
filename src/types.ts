@@ -32,10 +32,16 @@ export interface SongListMeta {
   police?: string
   /** 全屏背景图（站内相对路径）；空/未填时前台用渐变底色 */
   background?: string
-  /** 背景图焦点：top / center / bottom */
+  /** 背景图水平焦点：left / center / right */
+  backgroundPositionX?: 'left' | 'center' | 'right'
+  /** 背景图垂直焦点：top / center / bottom */
   backgroundPosition?: 'top' | 'center' | 'bottom'
   /** 背景视频（.mp4/.webm，站内相对路径）；填了就优先用视频当背景 */
   backgroundVideo?: string
+  /** 浅色主题专用背景图；留空则沿用 background */
+  backgroundLight?: string
+  /** 浅色主题专用背景视频；留空则沿用 backgroundVideo */
+  backgroundVideoLight?: string
 }
 
 /** 前台数据从哪来：后端接口 / 静态文件 */

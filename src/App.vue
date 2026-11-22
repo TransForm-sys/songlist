@@ -60,20 +60,51 @@ const countLabel = computed(() =>
     : `${songs.value.length}`,
 )
 
-/** 背景图：后台没传就用渐变底色 */
-const stageBgStyle = computed(() => {
-  const url = (meta.value.background ?? '').trim()
+const isLightTheme = computed(() => theme.value === 'light')
+
+function bgStyleOf(url: string) {
   if (!url) return {}
-  const position = meta.value.backgroundPosition ?? 'top'
+  const y = meta.value.backgroundPosition ?? 'top'
+  const x = meta.value.backgroundPositionX ?? 'center'
   return {
     backgroundImage: `url("${url}")`,
-    backgroundPosition: `center ${position}`,
+    backgroundPosition: `${x} ${y}`,
   }
-})
+}
 
-/** 背景视频：有就用视频，背景图退化成它的 poster */
-const videoUrl = computed(() => (meta.value.backgroundVideo ?? '').trim())
-const posterUrl = computed(() => (meta.value.background ?? '').trim())
+/**
+ * 深浅色各一套背景：哪一套没设就退回另一套。
+ * 这样只传了一张图的用户行为完全不变（两个主题都用它）。
+ */
+const darkBgUrl = computed(
+  () => (meta.value.background ?? '').trim() || (meta.value.backgroundLight ?? '').trim(),
+)
+const lightBgUrl = computed(
+  () => (meta.value.backgroundLight ?? '').trim() || (meta.value.background ?? '').trim(),
+)
+const darkBgStyle = computed(() => bgStyleOf(darkBgUrl.value))
+const lightBgStyle = computed(() => bgStyleOf(lightBgUrl.value))
+const hasAnyBgImage = computed(() => Boolean(darkBgUrl.value || lightBgUrl.value))
+/** 浅色是否单独配了一张图（没有就两层共用暗色这张，不需要交叉淡化） */
+const hasSeparateLightBg = computed(
+  () => Boolean(lightBgUrl.value) && lightBgUrl.value !== darkBgUrl.value,
+)
+
+/**
+ * 背景视频：按主题取，缺哪套按这个优先级回退 ——
+ * 自己的视频 > 自己的图（有图就别播另一套的视频）> 另一套的视频
+ */
+const videoUrl = computed(() => {
+  const darkVideo = (meta.value.backgroundVideo ?? '').trim()
+  const lightVideo = (meta.value.backgroundVideoLight ?? '').trim()
+  const darkImage = (meta.value.background ?? '').trim()
+  const lightImage = (meta.value.backgroundLight ?? '').trim()
+  if (isLightTheme.value) {
+    return lightVideo || (lightImage ? '' : darkVideo)
+  }
+  return darkVideo || (darkImage ? '' : lightVideo)
+})
+const posterUrl = computed(() => (isLightTheme.value ? lightBgUrl.value : darkBgUrl.value))
 
 /**
  * 什么时候真的放视频：
@@ -188,10 +219,22 @@ onMounted(() => {
 
 <template>
   <div class="stage" :class="{ 'is-compact': compact, 'has-video': showVideoBg }">
-    <div class="stage-bg" :class="{ 'is-plain': !stageBgStyle.backgroundImage }" :style="stageBgStyle" />
-    <!-- 背景视频：静音 + 自动循环 + 不显示控件；海报用背景图，失败就退回背景图 -->
+    <!-- 深浅色各一层背景，切换主题时交叉淡入淡出，不会硬切 -->
+    <div
+      class="stage-bg is-dark-layer"
+      :class="{ 'is-plain': !darkBgStyle.backgroundImage, 'is-shared': !hasSeparateLightBg }"
+      :style="darkBgStyle"
+    />
+    <!-- 只有真的配了另一张浅色图时才叠这层（否则它会把下面那层盖成纯底色） -->
+    <div
+      v-if="hasSeparateLightBg"
+      class="stage-bg is-light-layer"
+      :style="lightBgStyle"
+    />
+    <!-- 背景视频：静音 + 自动循环 + 不显示控件；海报用当前主题的背景图，失败就退回背景图 -->
     <video
       v-if="showVideoBg"
+      :key="videoUrl"
       class="stage-video"
       :src="videoUrl"
       :poster="posterUrl || undefined"
@@ -212,7 +255,7 @@ onMounted(() => {
         浅色主题下会把整屏洗白，还会在画面上糊一团深色污渍）
     -->
     <div
-      v-if="!stageBgStyle.backgroundImage && avatarUrl && !showVideoBg"
+      v-if="!hasAnyBgImage && avatarUrl && !showVideoBg"
       class="stage-blur"
       :style="{ backgroundImage: `url('${avatarUrl}')` }"
     />
