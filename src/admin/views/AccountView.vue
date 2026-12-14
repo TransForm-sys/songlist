@@ -11,7 +11,7 @@ import { useAdminToast } from '../useToast'
 const props = defineProps<{ username: string; passwordIsInitial: boolean }>()
 const emit = defineEmits<{ 'password-changed': []; }>()
 
-const { show, error } = useAdminToast()
+const { show } = useAdminToast()
 
 const form = ref({ currentPassword: '', newPassword: '', confirmPassword: '' })
 const submitting = ref(false)

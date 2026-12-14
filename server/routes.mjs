@@ -61,7 +61,6 @@ const ALLOWED_UPLOAD = {
   'image/jpeg': 'jpg',
   'image/webp': 'webp',
   'image/gif': 'gif',
-  'image/svg+xml': 'svg',
   // 背景视频：只收浏览器都解得开的两个容器
   'video/mp4': 'mp4',
   'video/webm': 'webm',
@@ -75,6 +74,35 @@ const MAX_UPLOAD_BYTES = 3 * 1024 * 1024
  */
 const MAX_VIDEO_BYTES = 8 * 1024 * 1024
 
+function startsWithBytes(buffer, bytes, offset = 0) {
+  return buffer.length >= offset + bytes.length && Buffer.from(bytes).equals(buffer.subarray(offset, offset + bytes.length))
+}
+
+function matchesUploadMagic(mime, buffer) {
+  switch (mime) {
+    case 'image/png':
+      return startsWithBytes(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    case 'image/jpeg':
+      return startsWithBytes(buffer, [0xff, 0xd8, 0xff])
+    case 'image/gif':
+      return (
+        startsWithBytes(buffer, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+        startsWithBytes(buffer, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+      )
+    case 'image/webp':
+      return (
+        startsWithBytes(buffer, [0x52, 0x49, 0x46, 0x46]) &&
+        startsWithBytes(buffer, [0x57, 0x45, 0x42, 0x50], 8)
+      )
+    case 'video/mp4':
+      return startsWithBytes(buffer, [0x66, 0x74, 0x79, 0x70], 4)
+    case 'video/webm':
+      return startsWithBytes(buffer, [0x1a, 0x45, 0xdf, 0xa3])
+    default:
+      return false
+  }
+}
+
 function bad(status, message) {
   return Object.assign(new Error(message), { statusCode: status })
 }
@@ -83,7 +111,27 @@ function str(value, fallback = '') {
   return value === undefined || value === null ? fallback : String(value)
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeIds(value) {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))]
+}
+
+function validateHttpUrl(value, label) {
+  try {
+    const url = new URL(str(value).trim())
+    if (url.protocol === 'http:' || url.protocol === 'https:') return
+  } catch {
+    /* 下面统一返回面向后台编辑者的错误 */
+  }
+  throw bad(400, `${label}只支持有效的 http / https 地址`)
+}
+
 function normalizeSongInput(input = {}) {
+  if (!isPlainObject(input)) input = {}
   return {
     title: str(input.title).trim(),
     singer: str(input.singer).trim(),
@@ -260,14 +308,20 @@ export function createApi({ db, config }) {
     if (next === current) throw bad(400, '新密码不能和当前密码相同')
 
     const row = findUser(db, user.username)
+    const rateKey = `password:${user.id}:${ctx.ip}`
+    const limit = checkRateLimit(rateKey)
+    if (!limit.allowed) {
+      throw bad(429, `尝试次数过多，请 ${Math.ceil((limit.retryAfterMs ?? 0) / 60000)} 分钟后再试`)
+    }
     if (!row || !verifyPassword(current, row.password_hash)) {
-      recordFailure(`password:${ctx.ip}`)
+      recordFailure(rateKey)
       throw bad(401, '当前密码不对')
     }
     const strength = checkPasswordStrength(next)
     if (!strength.ok) throw bad(400, strength.message)
 
     setPassword(db, row.id, next)
+    clearFailures(rateKey)
     // 其他设备上的会话立即失效
     db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(row.id, user.sessionId)
     audit(db, 'password.change', user.username, ctx.ip)
@@ -391,7 +445,7 @@ export function createApi({ db, config }) {
    */
   router.post('/api/admin/songs/bulk-delete', async (ctx) => {
     requireUser(ctx)
-    const ids = (ctx.body?.ids ?? []).map(Number).filter(Number.isFinite)
+    const ids = normalizeIds(ctx.body?.ids)
     if (!ids.length) throw bad(400, '没有选中任何歌曲')
     maybeAutoBackup(db, config.backupsDir, 'auto')
     const removed = deleteSongs(db, ids)
@@ -506,10 +560,11 @@ export function createApi({ db, config }) {
     }
   })
 
-  /** 拖拽排序：按传入顺序重写 position */
+  /** 拖拽排序：可以只提交部分 id，数据层会保持未提交歌曲的位置 */
   router.post('/api/admin/songs/reorder', async (ctx) => {
     requireUser(ctx)
-    const ids = (ctx.body?.ids ?? []).map(Number).filter(Number.isFinite)
+    if (!Array.isArray(ctx.body?.ids)) throw bad(400, '缺少排序数据')
+    const ids = ctx.body.ids.map(Number)
     if (!ids.length) throw bad(400, '缺少排序数据')
     maybeAutoBackup(db, config.backupsDir, 'auto')
     reorderSongs(db, ids)
@@ -521,7 +576,7 @@ export function createApi({ db, config }) {
   router.post('/api/admin/songs/pin', async (ctx) => {
     requireUser(ctx)
     const body = ctx.body ?? {}
-    const ids = (body.ids ?? []).map(Number).filter(Number.isFinite)
+    const ids = normalizeIds(body.ids)
     if (!ids.length) throw bad(400, '没有选中歌曲')
     const mode = body.mode === 'bottom' ? 'bottom' : 'top'
 
@@ -565,10 +620,20 @@ export function createApi({ db, config }) {
   router.put('/api/admin/profile', async (ctx) => {
     requireUser(ctx)
     const profile = ctx.body?.profile ?? ctx.body
-    if (profile && typeof profile !== 'object') throw bad(400, '资料格式不正确')
-    if (profile?.blocks && !Array.isArray(profile.blocks)) throw bad(400, 'blocks 必须是数组')
-    if (profile?.tags && !Array.isArray(profile.tags)) throw bad(400, 'tags 必须是数组')
-    if (profile?.links && !Array.isArray(profile.links)) throw bad(400, 'links 必须是数组')
+    if (profile !== null && !isPlainObject(profile)) throw bad(400, '资料格式不正确')
+    if (profile?.blocks !== undefined && profile?.blocks !== null && !Array.isArray(profile.blocks)) {
+      throw bad(400, 'blocks 必须是数组')
+    }
+    if (profile?.tags !== undefined && profile?.tags !== null && !Array.isArray(profile.tags)) {
+      throw bad(400, 'tags 必须是数组')
+    }
+    if (profile?.links !== undefined && profile?.links !== null && !Array.isArray(profile.links)) {
+      throw bad(400, 'links 必须是数组')
+    }
+    for (const link of profile?.links ?? []) {
+      if (!isPlainObject(link) || !str(link.label).trim()) throw bad(400, '链接文字不能为空')
+      validateHttpUrl(link.url, '链接地址')
+    }
 
     maybeAutoBackup(db, config.backupsDir, 'auto')
     saveProfile(db, profile ?? {})
@@ -586,8 +651,10 @@ export function createApi({ db, config }) {
   router.put('/api/admin/settings', async (ctx) => {
     requireUser(ctx)
     const patch = ctx.body?.settings ?? ctx.body ?? {}
+    if (!isPlainObject(patch)) throw bad(400, '设置格式不正确')
     const unknown = Object.keys(patch).filter((key) => !(key in DEFAULT_SETTINGS))
     if (unknown.length) throw bad(400, `不认识的设置项：${unknown.join(', ')}`)
+    if ('liveUrl' in patch && str(patch.liveUrl).trim()) validateHttpUrl(patch.liveUrl, '直播间链接')
     maybeAutoBackup(db, config.backupsDir, 'auto')
     const settings = saveSettings(db, patch)
     afterWrite(ctx, 'settings.update', Object.keys(patch).join(','))
@@ -604,7 +671,13 @@ export function createApi({ db, config }) {
     const mime = match[1].toLowerCase()
     const ext = ALLOWED_UPLOAD[mime]
     if (!ext) throw bad(400, `不支持的文件格式：${mime}`)
-    const buffer = Buffer.from(match[2], 'base64')
+    const encoded = match[2]
+    if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+      throw bad(400, '文件 base64 编码不正确')
+    }
+    const buffer = Buffer.from(encoded, 'base64')
+    if (buffer.toString('base64') !== encoded) throw bad(400, '文件 base64 编码不正确')
+    if (!matchesUploadMagic(mime, buffer)) throw bad(400, '文件内容与声明的格式不一致')
     const isVideo = mime.startsWith('video/')
     const limit = isVideo ? MAX_VIDEO_BYTES : MAX_UPLOAD_BYTES
     if (buffer.length > limit) {

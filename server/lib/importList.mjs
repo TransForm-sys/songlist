@@ -49,13 +49,17 @@ export function splitCombinedType(raw) {
 
 /** 判断按什么分隔：有制表符就是 TSV，否则按逗号（CSV） */
 export function detectDelimiter(lines) {
+  let sawComma = false
   for (const line of lines) {
     if (!line.trim()) continue
     if (line.includes('\t')) return '\t'
-    if (line.includes(',')) return ','
-    return '\t'
+    if (line.includes(',')) {
+      sawComma = true
+      if (/歌名|曲名|歌曲名/.test(line)) return ','
+    }
+    // 主播名、直播间这类 meta 行可能没有任何分隔符，继续找真正的表头。
   }
-  return '\t'
+  return sawComma ? ',' : '\t'
 }
 
 /** 极简 CSV 切分：支持 "双引号包裹" 与 "" 转义（字段里带逗号时表格软件会这样导出） */

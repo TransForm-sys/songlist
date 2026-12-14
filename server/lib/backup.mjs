@@ -2,6 +2,7 @@
  * 备份与回滚。每次快照把歌曲、设置、主播资料打包成一个 JSON 文件，
  * 存进 data/backups/，比拷数据库文件更好读、好下载、好迁移。
  */
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getMeta, getProfile, getSettings, insertSong, listAllSongs, saveProfile, saveSettings, setMeta } from './db.mjs'
@@ -14,10 +15,10 @@ export function ensureBackupDir(dir) {
 }
 
 function stamp(date = new Date()) {
-  const pad = (n) => String(n).padStart(2, '0')
+  const pad = (n, length = 2) => String(n).padStart(length, '0')
   return (
     `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
-    `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+    `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}${pad(date.getMilliseconds(), 3)}`
   )
 }
 
@@ -59,10 +60,10 @@ export function createBackup(db, backupsDir, reason = 'manual') {
     profile: getProfile(db),
     songs: listAllSongs(db),
   }
-  const file = `backup-${stamp(new Date(createdAt))}-${reason}.json`
+  const file = `backup-${stamp(new Date(createdAt))}-${reason}-${randomBytes(6).toString('hex')}.json`
   const full = backupPath(backupsDir, file)
   const payload = JSON.stringify(snapshot, null, 2)
-  writeFileSync(full, payload, 'utf8')
+  writeFileSync(full, payload, { encoding: 'utf8', flag: 'wx' })
   const id = insertBackupRow(db, {
     createdAt,
     reason,
@@ -113,6 +114,28 @@ export function pruneOrphanFiles(db, backupsDir) {
   return removed
 }
 
+function isPlainObject(value) {
+  if (value === null || typeof value !== 'object') return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function validateSnapshot(snapshot) {
+  const invalid = (message) =>
+    Object.assign(new Error(`备份快照格式不正确：${message}`), { statusCode: 500 })
+  if (!isPlainObject(snapshot)) throw invalid('快照必须是普通对象')
+  if (!Array.isArray(snapshot.songs)) throw invalid('songs 必须是数组')
+  if (!isPlainObject(snapshot.settings)) throw invalid('settings 必须是普通对象')
+  if (snapshot.profile !== null && !isPlainObject(snapshot.profile)) {
+    throw invalid('profile 必须是 null 或普通对象')
+  }
+  for (const [index, song] of snapshot.songs.entries()) {
+    if (!isPlainObject(song) || typeof song.title !== 'string' || !song.title.trim()) {
+      throw invalid(`第 ${index + 1} 首歌曲必须是带非空字符串 title 的普通对象`)
+    }
+  }
+}
+
 /**
  * 用快照整体覆盖当前数据。恢复前会先给「恢复前」状态再打一份备份，
  * 免得回滚到一半发现回滚错了。
@@ -128,14 +151,15 @@ export function restoreBackup(db, backupsDir, id) {
     throw Object.assign(new Error('备份文件读不出来或已损坏'), { statusCode: 500 })
   }
 
+  validateSnapshot(snapshot)
+
   createBackup(db, backupsDir, 'before-restore')
 
   db.exec('BEGIN')
   try {
     db.exec('DELETE FROM songs')
     let position = 1
-    for (const song of snapshot.songs ?? []) {
-      if (!song?.title) continue
+    for (const song of snapshot.songs) {
       insertSong(db, song, Number.isFinite(song.position) ? song.position : position)
       position++
     }

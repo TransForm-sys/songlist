@@ -280,7 +280,13 @@ onMounted(() => void load())
 
           <div class="adm-list-editor">
             <div v-for="(tag, index) in form.tags" :key="index" class="adm-list-row">
-              <input v-model="form.tags[index]" class="adm-input" type="text" placeholder="标签内容" />
+              <input
+                :value="tag"
+                class="adm-input"
+                type="text"
+                placeholder="标签内容"
+                @input="form.tags[index] = ($event.target as HTMLInputElement).value"
+              />
               <button type="button" class="adm-button is-small is-danger" @click="removeTag(index)">删除</button>
             </div>
             <p v-if="!form.tags.length" class="adm-hint">还没有标签</p>
@@ -297,12 +303,12 @@ onMounted(() => void load())
             <div v-for="(link, index) in form.links" :key="index" class="adm-list-row">
               <label class="adm-field">
                 <span class="adm-label">文字</span>
-                <input v-model="form.links[index]!.label" class="adm-input" type="text" placeholder="例如：B站" />
+                <input v-model="link.label" class="adm-input" type="text" placeholder="例如：B站" />
               </label>
               <label class="adm-field">
                 <span class="adm-label">地址</span>
                 <input
-                  v-model="form.links[index]!.url"
+                  v-model="link.url"
                   class="adm-input"
                   type="text"
                   placeholder="https://…"

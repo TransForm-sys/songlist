@@ -66,8 +66,6 @@ const sortOptions: { value: SongSort; label: string }[] = [
   { value: 'created', label: '按创建时间' },
 ]
 
-const canDrag = computed(() => filters.sort === 'position')
-
 /** 手工顺序下，第一行不能再上移、最后一行不能再下移（避免点了没反应） */
 function canMoveUp(index: number) {
   return canDrag.value && !(page.value === 1 && index === 0)
@@ -87,13 +85,18 @@ const activeFilterCount = computed(
     (filters.q.trim() ? 1 : 0),
 )
 
+const canDrag = computed(() => filters.sort === 'position' && activeFilterCount.value === 0)
+
 const selectedSet = computed(() => new Set(selectedIds.value))
 const allChecked = computed(() => items.value.length > 0 && selectedIds.value.length === items.value.length)
 const currentIds = computed(() => items.value.map((song) => song.id))
 
 /* ------------------------------ 加载 ------------------------------ */
 
+let loadSequence = 0
+
 async function load() {
+  const sequence = ++loadSequence
   loading.value = true
   loadError.value = ''
   try {
@@ -108,6 +111,7 @@ async function load() {
       pageSize: pageSize.value,
       sort: filters.sort,
     })
+    if (sequence !== loadSequence) return
     items.value = result.items
     total.value = result.total
     scCount.value = result.scCount
@@ -123,11 +127,13 @@ async function load() {
     const visible = new Set(result.items.map((song) => song.id))
     selectedIds.value = selectedIds.value.filter((id) => visible.has(id))
   } catch (err) {
+    if (sequence !== loadSequence) return
     loadError.value = (err as Error).message
     items.value = []
     total.value = 0
+    selectedIds.value = []
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
 
@@ -141,28 +147,35 @@ async function loadOverview() {
 
 /* 搜索防抖 300ms：后端每次都查库 + 算分面，打字时不必每个字符都发一次 */
 let searchTimer: number | undefined
+
+function resetPageAndLoad() {
+  selectedIds.value = []
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  void load()
+}
+
 watch(
   () => filters.q,
   () => {
     if (searchTimer) window.clearTimeout(searchTimer)
-    searchTimer = window.setTimeout(() => {
-      page.value = 1
-      void load()
-    }, 300)
+    searchTimer = window.setTimeout(resetPageAndLoad, 300)
   },
 )
 
 // 其余条件立即生效（点击类操作没有连打问题）
 watch(
   () => [filters.language, filters.genre, filters.singer, filters.sc, filters.isNew, filters.sort],
-  () => {
-    page.value = 1
-    void load()
-  },
+  resetPageAndLoad,
   { deep: true },
 )
 
-watch([page, pageSize], () => void load())
+watch([page, pageSize], () => {
+  selectedIds.value = []
+  void load()
+})
 
 function clearFilters() {
   filters.q = ''
@@ -173,22 +186,16 @@ function clearFilters() {
   filters.isNew = false
 }
 
-/** 当前筛选下拿全部 id：拖动后要提交完整顺序，跨页也不能漏 */
+/** 拿未筛选的全库 id：排序接口需要完整顺序，跨页也不能漏 */
 async function fetchAllIds(): Promise<number[]> {
   const ids: number[] = []
   const size = 500
   let current = 1
   for (;;) {
     const result = await api.songs({
-      q: filters.q,
-      language: filters.language,
-      genre: filters.genre,
-      singer: filters.singer,
-      sc: filters.sc,
-      isNew: filters.isNew,
       page: current,
       pageSize: size,
-      sort: filters.sort,
+      sort: 'position',
     })
     ids.push(...result.items.map((song) => song.id))
     if (ids.length >= result.total || result.items.length === 0) break
@@ -250,6 +257,7 @@ async function removeSong(song: AdminSong) {
 }
 
 async function move(song: AdminSong, direction: 'up' | 'down') {
+  if (!canDrag.value) return
   try {
     const result = await api.moveSong(song.id, direction)
     show(result.moved ? `已${direction === 'up' ? '上移' : '下移'}「${song.title}」` : '已经在边界上了')
@@ -436,7 +444,7 @@ async function onHandleUp() {
 
 /** 把 from 挪到 target 前/后，先本地重排（手感即时），再提交完整顺序 */
 async function applyReorder(from: number, target: { id: number; after: boolean }) {
-  if (from === target.id) return
+  if (!canDrag.value || reordering.value || from === target.id) return
   const ids = items.value.map((song) => song.id)
   if (!ids.includes(from) || !ids.includes(target.id)) return
 
@@ -507,6 +515,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  loadSequence++
   if (searchTimer) window.clearTimeout(searchTimer)
 })
 </script>
@@ -622,7 +631,9 @@ onBeforeUnmount(() => {
       {{
         canDrag
           ? '手工顺序：拖动行首 ⠿ 调整顺序，松手即保存；也可用行内 ↑ ↓ 微调。'
-          : '非手工顺序：拖拽与 ↑ ↓ 已禁用，切回「排序：手工顺序」后才能调整。'
+          : filters.sort !== 'position'
+            ? '非手工顺序：拖拽与 ↑ ↓ 已禁用，切回「排序：手工顺序」后才能调整。'
+            : '搜索或筛选时排序已禁用；清空条件后再调整，避免扰乱未显示歌曲的顺序。'
       }}
     </p>
 
@@ -712,7 +723,7 @@ onBeforeUnmount(() => {
                   class="adm-drag-handle"
                   draggable="false"
                   :disabled="!canDrag"
-                  :title="canDrag ? '拖动调整顺序（触屏：按住 ⠿ 再移动）' : '只有手工顺序可以拖动'"
+                  :title="canDrag ? '拖动调整顺序（触屏：按住 ⠿ 再移动）' : '请先清空搜索和筛选，并使用手工顺序'"
                   @mousedown.stop
                   @pointerdown.stop="onHandleDown(song, $event)"
                   @pointermove="onHandleMove($event)"

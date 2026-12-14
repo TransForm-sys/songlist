@@ -14,7 +14,12 @@ export function parseCookies(header = '') {
     if (index < 0) continue
     const key = part.slice(0, index).trim()
     if (!key) continue
-    out[key] = decodeURIComponent(part.slice(index + 1).trim())
+    try {
+      out[key] = decodeURIComponent(part.slice(index + 1).trim())
+    } catch {
+      // 单个畸形 cookie 不影响其他 cookie，也不应让请求变成 500
+      continue
+    }
   }
   return out
 }
@@ -35,17 +40,41 @@ export function readBody(req, { limit = 8 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
+    let settled = false
+    let draining = false
+
+    const rejectOnce = (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    const rejectTooLarge = () => {
+      if (settled) return
+      draining = true
+      chunks.length = 0
+      rejectOnce(Object.assign(new Error('请求体过大'), { statusCode: 413 }))
+      // 继续读并丢弃剩余数据，让上层可以正常写回 413，而不是重置连接
+      req.resume()
+    }
+
     req.on('data', (chunk) => {
+      if (draining) return
       size += chunk.length
       if (size > limit) {
-        reject(Object.assign(new Error('请求体过大'), { statusCode: 413 }))
-        req.destroy()
+        rejectTooLarge()
         return
       }
       chunks.push(chunk)
     })
-    req.on('end', () => resolve(Buffer.concat(chunks)))
-    req.on('error', reject)
+    req.on('end', () => {
+      if (settled) return
+      settled = true
+      resolve(Buffer.concat(chunks))
+    })
+    req.on('error', rejectOnce)
+
+    const contentLength = Number(req.headers['content-length'])
+    if (Number.isFinite(contentLength) && contentLength > limit) rejectTooLarge()
   })
 }
 
@@ -116,9 +145,13 @@ export function createRouter() {
         const match = route.regex.exec(pathname)
         if (!match) continue
         const params = {}
-        route.names.forEach((name, index) => {
-          params[name] = decodeURIComponent(match[index + 1])
-        })
+        try {
+          route.names.forEach((name, index) => {
+            params[name] = decodeURIComponent(match[index + 1])
+          })
+        } catch {
+          throw Object.assign(new Error('路由参数编码不合法'), { statusCode: 400 })
+        }
         return { handler: route.handler, params }
       }
       return null
@@ -179,6 +212,7 @@ export function serveFile(req, res, filePath, { download = null } = {}) {
     'Content-Type': mimeOf(filePath),
     'Content-Length': stat.size,
     'Last-Modified': stat.mtime.toUTCString(),
+    'X-Content-Type-Options': 'nosniff',
   }
   if (download) {
     headers['Content-Disposition'] = `attachment; filename="${download}"; filename*=UTF-8''${encodeURIComponent(download)}`
@@ -191,7 +225,16 @@ export function serveFile(req, res, filePath, { download = null } = {}) {
   if (req.method === 'HEAD') {
     res.end()
   } else {
-    createReadStream(filePath).pipe(res)
+    const stream = createReadStream(filePath)
+    stream.on('error', () => {
+      if (res.headersSent) {
+        // 响应头或部分内容已经发出，无法再改状态码，只安全终止当前响应
+        res.destroy()
+        return
+      }
+      sendError(res, 500, '文件读取失败')
+    })
+    stream.pipe(res)
   }
   return true
 }

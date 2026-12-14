@@ -346,10 +346,42 @@ export function deleteSongs(db, ids) {
   return info.changes
 }
 
-/** 拖拽排序：按传入的 id 顺序重排 position */
+/** 拖拽排序：只调整传入 id 在全库中的相对顺序，其余歌曲保持原位 */
 export function reorderSongs(db, ids) {
+  if (!Array.isArray(ids) || !ids.length) {
+    throw Object.assign(new Error('缺少排序数据'), { statusCode: 400 })
+  }
+  if (ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+    throw Object.assign(new Error('排序数据包含无效歌曲 ID'), { statusCode: 400 })
+  }
+  if (new Set(ids).size !== ids.length) {
+    throw Object.assign(new Error('排序数据包含重复歌曲 ID'), { statusCode: 400 })
+  }
+
+  const allIds = listAllSongs(db).map((song) => song.id)
+  const known = new Set(allIds)
+  if (ids.some((id) => !known.has(id))) {
+    throw Object.assign(new Error('排序数据包含不存在的歌曲'), { statusCode: 400 })
+  }
+
+  // 部分排序只重排这些歌曲原本占据的槽位，绝不能从 position=1 开始覆盖其他歌。
+  const selected = new Set(ids)
+  const slots = allIds.map((id, index) => (selected.has(id) ? index : -1)).filter((index) => index >= 0)
+  const ordered = [...allIds]
+  slots.forEach((slot, index) => {
+    ordered[slot] = ids[index]
+  })
+
   const stmt = db.prepare('UPDATE songs SET position = ? WHERE id = ?')
-  ids.forEach((id, index) => stmt.run(index + 1, id))
+  db.exec('BEGIN')
+  try {
+    ordered.forEach((id, index) => stmt.run(index + 1, id))
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  return ordered
 }
 
 /** 导出用：把全部数据打包成一个 JSON（也用于 list.txt 生成） */

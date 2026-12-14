@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import type { Profile, ProfileBlock } from '../types'
+import { safeHttpUrl } from '../utils/url'
 
 const props = defineProps<{
   profile: Profile | null
@@ -16,9 +17,12 @@ const blocks = computed<ProfileBlock[]>(() =>
   Array.isArray(props.profile?.blocks) ? props.profile!.blocks!.filter(Boolean) : [],
 )
 const links = computed(() => {
-  const list = [...(props.profile?.links ?? [])]
-  if (props.liveUrl && !list.some((link) => link.url === props.liveUrl)) {
-    list.push({ label: '直播间', url: props.liveUrl })
+  const list = (props.profile?.links ?? [])
+    .map((link) => ({ label: link.label, url: safeHttpUrl(link.url) }))
+    .filter((link) => link.label.trim() && link.url)
+  const liveUrl = safeHttpUrl(props.liveUrl)
+  if (liveUrl && !list.some((link) => link.url === liveUrl)) {
+    list.push({ label: '直播间', url: liveUrl })
   }
   return list
 })

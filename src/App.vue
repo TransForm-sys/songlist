@@ -12,6 +12,7 @@ import { useTheme } from './composables/useTheme'
 import { useToast } from './composables/useToast'
 import { config } from './config'
 import { isPaidSong } from './utils/flags'
+import { safeHttpUrl } from './utils/url'
 import type { Song } from './types'
 
 const {
@@ -61,6 +62,7 @@ const countLabel = computed(() =>
 )
 
 const isLightTheme = computed(() => theme.value === 'light')
+const liveUrl = computed(() => safeHttpUrl(meta.value.liveUrl))
 
 function bgStyleOf(url: string) {
   if (!url) return {}
@@ -212,8 +214,12 @@ onMounted(() => {
   const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   wideQuery.addEventListener('change', syncVideoPolicy)
   motionQuery.addEventListener('change', syncVideoPolicy)
-  // 数据是异步加载的：背景图/视频到了之后再评估一次
-  watch([posterUrl, videoUrl], () => syncVideoPolicy())
+  // 数据是异步加载的：背景图/视频到了之后再评估一次；切换视频后允许重新尝试播放
+  watch(posterUrl, () => syncVideoPolicy())
+  watch(videoUrl, () => {
+    videoFailed.value = false
+    syncVideoPolicy()
+  })
 })
 </script>
 
@@ -272,9 +278,9 @@ onMounted(() => {
           <span class="brand-gap" />
 
           <a
-            v-if="meta.liveUrl"
+            v-if="liveUrl"
             class="live-link"
-            :href="meta.liveUrl"
+            :href="liveUrl"
             target="_blank"
             rel="noopener noreferrer"
           >

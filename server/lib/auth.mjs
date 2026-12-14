@@ -214,9 +214,16 @@ export function purgeExpiredSessions(db) {
 /* ------------------------------ 登录限流 ------------------------------ */
 
 const attempts = new Map()
+let lastAttemptCleanup = 0
 
 export function checkRateLimit(key, { max = 8, windowMs = 10 * 60 * 1000 } = {}) {
   const now = Date.now()
+  if (now - lastAttemptCleanup >= 60 * 1000) {
+    for (const [entryKey, entry] of attempts) {
+      if (entry.resetAt < now) attempts.delete(entryKey)
+    }
+    lastAttemptCleanup = now
+  }
   const entry = attempts.get(key)
   if (!entry || entry.resetAt < now) {
     attempts.set(key, { count: 0, resetAt: now + windowMs })
@@ -230,7 +237,7 @@ export function checkRateLimit(key, { max = 8, windowMs = 10 * 60 * 1000 } = {})
 
 export function recordFailure(key) {
   const entry = attempts.get(key)
-  if (!entry) {
+  if (!entry || entry.resetAt < Date.now()) {
     attempts.set(key, { count: 1, resetAt: Date.now() + 10 * 60 * 1000 })
     return
   }

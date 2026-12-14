@@ -7,8 +7,8 @@
  * 跑完自动清理，不影响 server/data 里的真实数据。
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -18,7 +18,8 @@ const BASE = `http://127.0.0.1:${PORT}`
 const PASSWORD = 'test-password-123'
 const ADMIN_USER = 'admin'
 
-const workDir = mkdtempSync(join(tmpdir(), 'songlist-api-'))
+mkdirSync(join(ROOT, '.tmp'), { recursive: true })
+const workDir = mkdtempSync(join(ROOT, '.tmp', 'api-'))
 const dataDir = join(workDir, 'data')
 const staticDir = join(workDir, 'static')
 mkdirSync(dataDir, { recursive: true })
@@ -76,6 +77,31 @@ async function api(method, path, { body, headers = {}, raw = false } = {}) {
   }
 }
 
+async function allAdminSongs() {
+  const first = await api('GET', '/api/admin/songs?page=1&pageSize=500&sort=position')
+  const items = [...(first.json?.items ?? [])]
+  const total = first.json?.total ?? 0
+  for (let page = 2; items.length < total; page++) {
+    const next = await api('GET', `/api/admin/songs?page=${page}&pageSize=500&sort=position`)
+    if (!next.json?.items?.length) break
+    items.push(...next.json.items)
+  }
+  return { items, total }
+}
+
+function rawRequest(payload) {
+  return new Promise((resolve, reject) => {
+    const socket = connect(PORT, '127.0.0.1')
+    let response = ''
+    socket.setTimeout(5000)
+    socket.on('connect', () => socket.write(payload))
+    socket.on('data', (chunk) => (response += chunk.toString()))
+    socket.on('end', () => resolve(response))
+    socket.on('timeout', () => socket.destroy(new Error('原始 HTTP 请求超时')))
+    socket.on('error', reject)
+  })
+}
+
 async function waitForServer() {
   for (let i = 0; i < 80; i++) {
     try {
@@ -127,6 +153,17 @@ try {
   const health = await api('GET', '/api/health')
   check('健康检查可用', health.status === 200 && health.json?.ok === true)
 
+  const badHost = await rawRequest('GET /api/health HTTP/1.1\r\nHost: [\r\nConnection: close\r\n\r\n')
+  const healthAfterBadHost = await api('GET', '/api/health')
+  check(
+    '非法 Host 不会让进程退出',
+    /HTTP\/1\.1 (200|400)/.test(badHost) && healthAfterBadHost.status === 200,
+    badHost.split('\r\n')[0],
+  )
+
+  const malformedCookie = await api('GET', '/api/auth/session', { headers: { cookie: 'broken=%' } })
+  check('畸形 cookie 被安全忽略', malformedCookie.status === 200 && malformedCookie.json?.authed === false)
+
   const songs = await api('GET', '/api/songs')
   // 基线从接口读：换歌单后测试不用跟着改数字
   const SEED_TOTAL = songs.json?.total ?? 0
@@ -155,6 +192,12 @@ try {
   })
   check('非法 JSON 返回 400', badJson.status === 400, badJson.json?.error)
 
+  const oversized = await api('POST', '/api/auth/login', {
+    body: `{"username":"admin","password":"${'x'.repeat(12 * 1024 * 1024)}"}`,
+    headers: { 'content-type': 'application/json' },
+  })
+  check('超限请求体能收到 413 而不是连接重置', oversized.status === 413, oversized.json?.error)
+
   // 打错接口 + 非法 JSON：应该直接 404，不应该因为解析 body 而报 400
   const wrongRoute = await api('POST', '/api/nope/nope', {
     body: '{也不是合法 JSON',
@@ -172,6 +215,9 @@ try {
 
   const session1 = await api('GET', '/api/auth/session')
   check('session 变为已登录', session1.json?.authed === true, session1.json?.user?.username)
+
+  const malformedRoute = await api('GET', '/api/admin/songs/%')
+  check('畸形路由参数返回 400', malformedRoute.status === 400, malformedRoute.json?.error)
 
   /* ---------------- 后台列表 / 搜索 / 分面 ---------------- */
   console.log('\n【列表 · 搜索 · 分面】')
@@ -210,6 +256,9 @@ try {
 
   /* ---------------- 增删改 ---------------- */
   console.log('\n【增删改】')
+  const nullSong = await api('POST', '/api/admin/songs', { body: null })
+  check('null 歌曲输入返回 400 而不是 500', nullSong.status === 400, nullSong.json?.error)
+
   const created = await api('POST', '/api/admin/songs', {
     body: { title: '测试歌曲', singer: '测试歌手', language: '中文', genre: '流行', sc: '', note: '接口测试' },
   })
@@ -281,8 +330,8 @@ try {
 
   /* ---------------- 排序 ---------------- */
   console.log('\n【排序】')
-  const all = await api('GET', '/api/admin/songs?pageSize=500&sort=position')
-  const ids = all.json.items.map((item) => item.id)
+  const all = await allAdminSongs()
+  const ids = all.items.map((item) => item.id)
   const reversed = [...ids].reverse()
   const reorder = await api('POST', '/api/admin/songs/reorder', { body: { ids: reversed } })
   const afterReorder = await api('GET', '/api/admin/songs?pageSize=5&sort=position')
@@ -293,6 +342,35 @@ try {
   )
   // 还原顺序
   await api('POST', '/api/admin/songs/reorder', { body: { ids } })
+
+  const partialSource = await allAdminSongs()
+  const originalIds = partialSource.items.map((item) => item.id)
+  const partialIds = [originalIds[3], originalIds[1]]
+  const partial = await api('POST', '/api/admin/songs/reorder', { body: { ids: partialIds } })
+  const afterPartial = await allAdminSongs()
+  const expectedPartial = [...originalIds]
+  expectedPartial[1] = partialIds[0]
+  expectedPartial[3] = partialIds[1]
+  check(
+    '部分 ID 重排只交换对应槽位且 position 不重复',
+    partial.status === 200 &&
+      afterPartial.items.every((item, index) => item.id === expectedPartial[index]) &&
+      new Set(afterPartial.items.map((item) => item.position)).size === afterPartial.items.length,
+    afterPartial.items.slice(0, 4).map((item) => item.title).join(' / '),
+  )
+
+  const duplicateOrder = await api('POST', '/api/admin/songs/reorder', { body: { ids: [originalIds[0], originalIds[0]] } })
+  const unknownOrder = await api('POST', '/api/admin/songs/reorder', { body: { ids: [Number.MAX_SAFE_INTEGER] } })
+  const malformedOrder = await api('POST', '/api/admin/songs/reorder', { body: { ids: {} } })
+  const afterInvalidOrder = await allAdminSongs()
+  check(
+    '重复、未知和非数组排序 ID 都被拒绝且不改数据',
+    duplicateOrder.status === 400 && unknownOrder.status === 400 && malformedOrder.status === 400 &&
+      afterInvalidOrder.items.every((item, index) => item.id === afterPartial.items[index].id),
+    `${duplicateOrder.status}/${unknownOrder.status}/${malformedOrder.status}`,
+  )
+
+  await api('POST', '/api/admin/songs/reorder', { body: { ids: originalIds } })
 
   const bulkDelete = await api('POST', '/api/admin/songs/bulk-delete', { body: { ids: [newId] } })
   check('批量删除可用', bulkDelete.json?.removed === 1)
@@ -319,6 +397,9 @@ try {
 
   const badSetting = await api('PUT', '/api/admin/settings', { body: { settings: { hack: '1' } } })
   check('未知设置项被拒绝', badSetting.status === 400, badSetting.json?.error)
+
+  const unsafeLiveUrl = await api('PUT', '/api/admin/settings', { body: { settings: { liveUrl: 'javascript:alert(1)' } } })
+  check('直播间链接拒绝 javascript 协议', unsafeLiveUrl.status === 400, unsafeLiveUrl.json?.error)
 
   const songsAfterSettings = await api('GET', '/api/songs')
   check(
@@ -350,6 +431,24 @@ try {
   const badProfile = await api('PUT', '/api/admin/profile', { body: { profile: { blocks: '不是数组' } } })
   check('资料格式错误被拒绝', badProfile.status === 400, badProfile.json?.error)
 
+  const malformedCollections = await Promise.all([
+    api('PUT', '/api/admin/profile', { body: { profile: { links: false } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { links: 0 } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { links: '' } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { tags: false } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { blocks: 0 } } }),
+  ])
+  check(
+    '资料集合字段为假值但不是数组时也返回 400',
+    malformedCollections.every((response) => response.status === 400),
+    malformedCollections.map((response) => response.status).join('/'),
+  )
+
+  const unsafeProfileLink = await api('PUT', '/api/admin/profile', {
+    body: { profile: { links: [{ label: '危险链接', url: 'javascript:alert(1)' }] } },
+  })
+  check('主播资料链接拒绝 javascript 协议', unsafeProfileLink.status === 400, unsafeProfileLink.json?.error)
+
   /* ---------------- 上传 ---------------- */
   console.log('\n【图片上传】')
   const pixelPng =
@@ -358,9 +457,28 @@ try {
   check('上传图片返回可访问地址', upload.json?.ok === true && upload.json.url.startsWith('/uploads/'), upload.json?.url)
   const img = await fetch(`${BASE}${upload.json.url}`)
   check('上传的图片能取回', img.status === 200 && img.headers.get('content-type') === 'image/png')
+  check(
+    '上传资源带 nosniff 与脚本隔离 CSP',
+    img.headers.get('x-content-type-options') === 'nosniff' && (img.headers.get('content-security-policy') ?? '').includes('sandbox'),
+  )
 
   const badUpload = await api('POST', '/api/admin/upload', { body: { filename: 'a.txt', dataUrl: 'data:text/plain;base64,aGk=' } })
   check('非图片格式被拒绝', badUpload.status === 400, badUpload.json?.error)
+
+  const forgedPng = await api('POST', '/api/admin/upload', {
+    body: { filename: 'fake.png', dataUrl: `data:image/png;base64,${Buffer.from('not a png').toString('base64')}` },
+  })
+  check('伪造 PNG 魔数被拒绝', forgedPng.status === 400, forgedPng.json?.error)
+
+  const svgUpload = await api('POST', '/api/admin/upload', {
+    body: { filename: 'active.svg', dataUrl: `data:image/svg+xml;base64,${Buffer.from('<svg onload="alert(1)"/>').toString('base64')}` },
+  })
+  check('SVG 主动内容上传被拒绝', svgUpload.status === 400, svgUpload.json?.error)
+
+  const invalidBase64 = await api('POST', '/api/admin/upload', {
+    body: { filename: 'bad.png', dataUrl: 'data:image/png;base64,%%%%' },
+  })
+  check('非法 base64 上传返回 400', invalidBase64.status === 400, invalidBase64.json?.error)
 
   /* ---------------- 导出与静态文件 ---------------- */
   console.log('\n【导出与静态再生】')
@@ -390,6 +508,17 @@ try {
   const manual = await api('POST', '/api/admin/backups', { body: { reason: 'manual' } })
   check('手动备份成功', manual.json?.backup?.id > 0, manual.json?.backup?.file)
 
+  const simultaneous = await Promise.all([
+    api('POST', '/api/admin/backups', { body: { reason: 'same-second' } }),
+    api('POST', '/api/admin/backups', { body: { reason: 'same-second' } }),
+  ])
+  check(
+    '同秒同原因备份不会覆盖同一个文件',
+    simultaneous.every((item) => item.status === 200) &&
+      new Set(simultaneous.map((item) => item.json?.backup?.file)).size === 2,
+    simultaneous.map((item) => item.json?.backup?.file).join(' / '),
+  )
+
   // 先破坏数据，再回滚，验证真的能救回来
   const totalBefore = (await api('GET', '/api/admin/songs?pageSize=1')).json.total
   await api('POST', '/api/admin/songs/bulk-delete', {
@@ -413,6 +542,27 @@ try {
 
   const auditLog = await api('GET', '/api/admin/audit?limit=5')
   check('审计日志有记录', (auditLog.json?.items?.length ?? 0) > 0, auditLog.json?.items?.[0]?.action)
+
+  const corruptFile = 'backup-corrupt-test.json'
+  writeFileSync(join(dataDir, 'backups', corruptFile), '{}', 'utf8')
+  const corruptDb = new DatabaseSync(join(dataDir, 'songlist.db'))
+  const corruptInsert = corruptDb
+    .prepare('INSERT INTO backups (created_at, reason, file, bytes, song_count) VALUES (?, ?, ?, ?, ?)')
+    .run(Date.now(), 'corrupt-test', corruptFile, 2, 0)
+  const corruptId = Number(corruptInsert.lastInsertRowid)
+  corruptDb.close()
+  const beforeCorruptRestore = await api('GET', '/api/admin/songs?pageSize=1')
+  const backupsBeforeCorruptRestore = await api('GET', '/api/admin/backups')
+  const corruptRestore = await api('POST', `/api/admin/backups/${corruptId}/restore`)
+  const afterCorruptRestore = await api('GET', '/api/admin/songs?pageSize=1')
+  const backupsAfterCorruptRestore = await api('GET', '/api/admin/backups')
+  check(
+    '结构损坏的 JSON 备份不会清空曲库或新增恢复前备份',
+    corruptRestore.status === 500 &&
+      afterCorruptRestore.json?.total === beforeCorruptRestore.json?.total &&
+      backupsAfterCorruptRestore.json?.backups?.length === backupsBeforeCorruptRestore.json?.backups?.length,
+    corruptRestore.json?.error,
+  )
 
   /* ---------------- 密码安全 ---------------- */
   console.log('\n【密码安全】')
@@ -497,8 +647,9 @@ try {
   /* ---------------- 覆盖导入（回归：不能把歌单删空） ---------------- */
   console.log('\n【覆盖导入】')
   // 先把当前库原样取出来（含备注），再用「覆盖」模式导回去
-  const dump = await api('GET', '/api/admin/songs?pageSize=100000')
-  const dumpItems = dump.json.items.map((song) => ({
+  const dump = await allAdminSongs()
+  check('覆盖测试前已分页取全曲库', dump.items.length === dump.total, `${dump.items.length} / ${dump.total}`)
+  const dumpItems = dump.items.map((song) => ({
     title: song.title,
     singer: song.singer,
     language: song.language,
@@ -518,11 +669,11 @@ try {
     `${dumpItems.length} 行 → total ${afterReplace}`,
   )
 
-  const notesKept = await api('GET', '/api/admin/songs?pageSize=100000')
+  const notesKept = await allAdminSongs()
   check(
     '覆盖导入后备注（付费曲标记）仍然保留',
-    notesKept.json.items.filter((song) => song.note).length === dumpWithNote,
-    `备注 ${notesKept.json.items.filter((song) => song.note).length} / ${dumpWithNote}`,
+    notesKept.items.filter((song) => song.note).length === dumpWithNote,
+    `备注 ${notesKept.items.filter((song) => song.note).length} / ${dumpWithNote}`,
   )
 
   // 覆盖模式下批内完全重复的两行：应当只保留 1 条，且不会把歌单删空
@@ -557,6 +708,31 @@ try {
   check(
     '清空前留下了 before-clear 备份',
     backupsAfterClear.json.backups.some((item) => item.reason === 'before-clear'),
+  )
+
+  /* ---------------- 改密码限流 ---------------- */
+  console.log('\n【改密码限流】')
+  const limitedIp = '198.51.100.60'
+  const failureStatuses = []
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const response = await api('POST', '/api/admin/password', {
+      body: { currentPassword: 'wrong-current-password', newPassword: 'unused-new-password' },
+      headers: { 'x-forwarded-for': limitedIp },
+    })
+    failureStatuses.push(response.status)
+  }
+  const blocked = await api('POST', '/api/admin/password', {
+    body: { currentPassword: 'wrong-current-password', newPassword: 'unused-new-password' },
+    headers: { 'x-forwarded-for': `203.0.113.10, ${limitedIp}` },
+  })
+  const differentClient = await api('POST', '/api/admin/password', {
+    body: { currentPassword: 'wrong-current-password', newPassword: 'unused-new-password' },
+    headers: { 'x-forwarded-for': '198.51.100.61' },
+  })
+  check(
+    '改密码限流生效且伪造 XFF 首值不能绕过',
+    failureStatuses.every((status) => status === 401) && blocked.status === 429 && differentClient.status === 401,
+    `${failureStatuses.join('/')} → ${blocked.status}；其他客户端 ${differentClient.status}`,
   )
 
   /* ---------------- 登出 ---------------- */

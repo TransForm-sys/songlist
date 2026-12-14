@@ -268,6 +268,7 @@ const m3 = await mob.run(`
 check('手机端筛选贴底', m3.width === 390 && m3.top + m3.height >= m3.vh - 6, JSON.stringify(m3))
 await mob.shot('08-mobile-filter')
 await mob.close()
+server.kill()
 
 const failed = checks.filter((ok) => !ok).length
 console.log(`\n${checks.length - failed}/${checks.length} 项通过`)

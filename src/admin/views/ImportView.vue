@@ -16,6 +16,7 @@ const { show, error } = useAdminToast()
 
 const text = ref('')
 const parsed = ref<ParsedSongList | null>(null)
+const parsedText = ref('')
 const parseError = ref('')
 const expanded = ref(false)
 
@@ -27,12 +28,14 @@ const fileInput = ref<HTMLInputElement | null>(null)
 /* 可选的字段统一覆盖 */
 const override = ref({ language: '', genre: '', sc: '', isNew: false, useLanguage: false, useGenre: false, useSc: false, useIsNew: false })
 
-const canImport = computed(() => Boolean(parsed.value?.songs.length))
+const isParsedCurrent = computed(() => Boolean(parsed.value) && parsedText.value === text.value)
+const canImport = computed(() => isParsedCurrent.value && Boolean(parsed.value?.songs.length))
 
 function runParse() {
   result.value = null
   parseError.value = ''
   parsed.value = null
+  parsedText.value = ''
 
   const raw = text.value
   if (!raw.trim()) {
@@ -41,6 +44,7 @@ function runParse() {
   }
   try {
     parsed.value = parseSongList(raw)
+    parsedText.value = raw
     expanded.value = false
   } catch (err) {
     parseError.value = (err as Error).message
@@ -64,6 +68,7 @@ async function onFile(event: Event) {
 function clearAll() {
   text.value = ''
   parsed.value = null
+  parsedText.value = ''
   parseError.value = ''
   result.value = null
 }
@@ -86,8 +91,7 @@ function buildItems(): SongInput[] {
 
 async function submit() {
   if (!canImport.value || importing.value) return
-  const items = buildItems()
-  const count = items.length
+  const count = parsed.value?.songs.length ?? 0
 
   if (mode.value === 'replace') {
     const ok = await confirmDialog({
@@ -103,6 +107,12 @@ async function submit() {
     if (!ok) return
   }
 
+  if (!canImport.value || importing.value) {
+    if (!importing.value) error('文本已经变化，请重新解析后再导入')
+    return
+  }
+  const items = buildItems()
+
   importing.value = true
   try {
     const payload = await api.bulkImport(mode.value, items)
@@ -110,6 +120,7 @@ async function submit() {
     show(`导入完成：新增 ${payload.added} 首，重复 ${payload.duplicateCount} 首`)
     // 导入后原文就过期了，清掉避免用户以为还能再点一次
     parsed.value = null
+    parsedText.value = ''
     text.value = ''
   } catch (err) {
     error((err as Error).message)
@@ -125,7 +136,9 @@ const previewSongs = computed(() => buildItems().slice(0, 20))
  * 没有就把预览表的「需要 SC」列和「统一 SC」选项都藏起来 ——
  * 主播不用 SC 点歌时，界面上不该出现付费相关字眼；粘贴的表里带这一列时会自动恢复。
  */
-const parsedHasSc = computed(() => buildItems().some((song) => Boolean(song.sc)))
+const parsedHasSc = computed(
+  () => override.value.useSc || Boolean(parsed.value?.songs.some((song) => Boolean(song.sc))),
+)
 </script>
 
 <template>
@@ -152,15 +165,16 @@ const parsedHasSc = computed(() => buildItems().some((song) => Boolean(song.sc))
           v-model="text"
           class="adm-textarea adm-paste"
           data-testid="import-textarea"
+          :disabled="importing"
           placeholder="从 Excel / 腾讯文档 / 飞书表格里直接复制整块内容粘进来（保留制表符分隔）"
         />
 
         <div class="adm-toolbar" style="margin-top: 10px">
-          <button type="button" class="adm-button is-small" @click="fileInput?.click()">选择本地文件</button>
-          <button type="button" class="adm-button is-small is-primary" data-testid="import-parse" @click="runParse">
+          <button type="button" class="adm-button is-small" :disabled="importing" @click="fileInput?.click()">选择本地文件</button>
+          <button type="button" class="adm-button is-small is-primary" data-testid="import-parse" :disabled="importing" @click="runParse">
             解析预览
           </button>
-          <button type="button" class="adm-button is-small is-ghost" @click="clearAll">清空</button>
+          <button type="button" class="adm-button is-small is-ghost" :disabled="importing" @click="clearAll">清空</button>
           <span class="adm-hint">支持 .txt / .csv / .tsv（表格导出的制表符分隔文本）</span>
         </div>
 
@@ -169,6 +183,7 @@ const parsedHasSc = computed(() => buildItems().some((song) => Boolean(song.sc))
           class="adm-hidden-input"
           type="file"
           accept=".txt,.csv,.tsv,text/plain"
+          :disabled="importing"
           @change="onFile"
         />
 
@@ -180,15 +195,15 @@ const parsedHasSc = computed(() => buildItems().some((song) => Boolean(song.sc))
         <div class="adm-card-head">
           <div>
             <h3>解析结果</h3>
-            <p v-if="parsed">
+            <p v-if="parsed && isParsedCurrent">
               识别到主播「{{ parsed.meta.streamerName || '未识别' }}」
               {{ parsed.meta.liveUrl ? `· ${parsed.meta.liveUrl}` : '' }}
             </p>
-            <p v-else>粘贴后点「解析预览」</p>
+            <p v-else>{{ parsed ? '文本已修改，请重新解析' : '粘贴后点「解析预览」' }}</p>
           </div>
         </div>
 
-        <template v-if="parsed">
+        <template v-if="parsed && isParsedCurrent">
           <div class="adm-import-summary">
             <div class="adm-stat">
               <span class="adm-stat-value adm-num">{{ buildItems().length }}</span>
@@ -312,7 +327,7 @@ const parsedHasSc = computed(() => buildItems().some((song) => Boolean(song.sc))
           </div>
         </template>
 
-        <p v-else class="adm-empty">还没有解析结果</p>
+        <p v-else class="adm-empty">{{ parsed ? '文本已修改，请重新解析后再导入' : '还没有解析结果' }}</p>
       </section>
     </div>
 

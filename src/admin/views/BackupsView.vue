@@ -67,6 +67,7 @@ async function toggleAudit() {
 }
 
 async function createBackup() {
+  if (busy.value !== null) return
   busy.value = 'create'
   try {
     const result = await api.createBackup()
@@ -80,6 +81,7 @@ async function createBackup() {
 }
 
 async function restore(backup: BackupInfo) {
+  if (busy.value !== null) return
   const ok = await confirmDialog({
     title: '回滚到这个备份（危险）',
     message:
@@ -90,7 +92,7 @@ async function restore(backup: BackupInfo) {
     danger: true,
     expectedText: '回滚',
   })
-  if (!ok) return
+  if (!ok || busy.value !== null) return
   busy.value = backup.id
   try {
     const result = await api.restoreBackup(backup.id)
@@ -104,13 +106,14 @@ async function restore(backup: BackupInfo) {
 }
 
 async function remove(backup: BackupInfo) {
+  if (busy.value !== null) return
   const ok = await confirmDialog({
     title: '删除备份',
     message: `确定删除备份 #${backup.id}（${formatTime(backup.createdAt)}）吗？\n备份文件会一起从磁盘删掉，无法恢复。`,
     confirmText: '删除',
     danger: true,
   })
-  if (!ok) return
+  if (!ok || busy.value !== null) return
   busy.value = backup.id
   try {
     await api.deleteBackup(backup.id)
@@ -149,7 +152,7 @@ onMounted(() => void load())
           type="button"
           class="adm-button is-primary"
           data-testid="backup-create"
-          :disabled="busy === 'create'"
+          :disabled="busy !== null"
           @click="createBackup"
         >
           {{ busy === 'create' ? '备份中…' : '立即手动备份' }}
@@ -219,7 +222,7 @@ onMounted(() => void load())
                       type="button"
                       class="adm-button is-small"
                       data-testid="backup-restore"
-                      :disabled="busy === backup.id"
+                      :disabled="busy !== null"
                       @click="restore(backup)"
                     >
                       回滚
@@ -228,7 +231,7 @@ onMounted(() => void load())
                     <button
                       type="button"
                       class="adm-button is-small is-danger"
-                      :disabled="busy === backup.id"
+                      :disabled="busy !== null"
                       @click="remove(backup)"
                     >
                       删除

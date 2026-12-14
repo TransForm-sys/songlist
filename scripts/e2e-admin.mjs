@@ -8,8 +8,7 @@
  * 你的 server/data 一动不动。
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createChecker, launchPage, sleep } from './lib/browser.mjs'
 
@@ -25,10 +24,12 @@ if (!existsSync(join(distDir, 'admin.html'))) {
   process.exit(1)
 }
 
-const workDir = mkdtempSync(join(tmpdir(), 'songlist-admin-e2e-'))
+mkdirSync(join(ROOT, '.tmp'), { recursive: true })
+const workDir = mkdtempSync(join(ROOT, '.tmp', 'admin-e2e-'))
 const dataDir = join(workDir, 'data')
 // 截图放固定目录，别跟着临时数据目录一起被删掉，方便事后人工看
-const shotDir = join(tmpdir(), 'songlist-e2e-admin')
+const shotDir = join(ROOT, '.shots', 'e2e-admin')
+mkdirSync(shotDir, { recursive: true })
 
 const { check, summary } = createChecker()
 
@@ -122,6 +123,19 @@ try {
     '后台搜索支持拼音（dukou → 渡口）',
     rowsAfterSearch === 1 && firstTitle.includes('渡口'),
     `${rowsAfterSearch} 行 / ${firstTitle}`,
+  )
+  const sortLocked = await page.run(`
+    const row = document.querySelector('[data-testid=song-row]')
+    return {
+      draggable: row?.getAttribute('draggable'),
+      handleDisabled: row?.querySelector('.adm-drag-handle')?.disabled,
+      moveDisabled: row?.querySelector('.adm-move-group button')?.disabled,
+    }
+  `)
+  check(
+    '搜索时拖拽与上下移都禁用',
+    sortLocked.draggable === 'false' && sortLocked.handleDisabled === true && sortLocked.moveDisabled === true,
+    JSON.stringify(sortLocked),
   )
   await page.shot('admin-04-search')
 
@@ -319,6 +333,38 @@ try {
     preview.includes('2') && preview.includes('将新增'),
     preview || '（没有预览区域）',
   )
+
+  await page.clickByText('.adm-bulk-field label', '统一「需要 SC」')
+  await sleep(250)
+  const scOverride = await page.run(`
+    const field = [...document.querySelectorAll('.adm-bulk-field')].find((el) => el.textContent.includes('统一「需要 SC」'))
+    return {
+      visible: Boolean(field),
+      checked: field?.querySelector('input[type=checkbox]')?.checked,
+      value: field?.querySelector('input[type=text]')?.value,
+    }
+  `)
+  check(
+    '统一 SC 留空时设置项不会消失',
+    scOverride.visible === true && scOverride.checked === true && scOverride.value === '',
+    JSON.stringify(scOverride),
+  )
+  await page.clickByText('.adm-bulk-field label', '统一「需要 SC」')
+
+  await page.fill('[data-testid=import-textarea]', pasteText.replace('端到端导入A', '不应提交的旧数据'))
+  await sleep(300)
+  const staleState = {
+    submitVisible: await page.exists('[data-testid=import-submit]'),
+    layoutText: await page.text('.adm-import-layout'),
+  }
+  check(
+    '文本修改后旧解析结果不能提交',
+    staleState.submitVisible === false && staleState.layoutText.includes('文本已修改'),
+    `提交按钮=${staleState.submitVisible}`,
+  )
+  await page.fill('[data-testid=import-textarea]', pasteText)
+  await page.click('[data-testid=import-parse]')
+  await sleep(600)
   await page.shot('admin-06-import')
 
   await page.click('[data-testid=import-mode-append]')

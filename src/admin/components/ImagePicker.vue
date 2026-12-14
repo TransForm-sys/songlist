@@ -28,8 +28,8 @@ async function onFile(event: Event) {
   input.value = ''
   if (!file) return
 
-  if (!/^image\/(png|jpeg|webp|gif|svg\+xml)$/.test(file.type)) {
-    error('只支持 png / jpeg / webp / gif / svg 图片')
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+    error('只支持 png / jpeg / webp / gif 图片')
     return
   }
   if (file.size > 3 * 1024 * 1024) {
@@ -92,14 +92,14 @@ function readAsDataURL(file: File): Promise<string> {
         >
           清空
         </button>
-        <span class="adm-hint">png / jpeg / webp / gif / svg，≤3MB</span>
+        <span class="adm-hint">png / jpeg / webp / gif，≤3MB</span>
       </div>
 
       <input
         ref="fileInput"
         class="adm-hidden-input"
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+        accept="image/png,image/jpeg,image/webp,image/gif"
         @change="onFile"
       />
     </div>

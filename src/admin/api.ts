@@ -64,8 +64,14 @@ export interface SiteSettings {
   background: string
   /** 背景图裁切焦点：top / center / bottom */
   backgroundPosition: 'top' | 'center' | 'bottom'
+  /** 背景图水平裁切焦点：left / center / right */
+  backgroundPositionX: 'left' | 'center' | 'right'
   /** 背景视频地址（后台上传得到 /uploads/xxx.mp4）；留空则只用背景图 */
   backgroundVideo: string
+  /** 浅色主题专用背景图；留空则沿用暗色背景图 */
+  backgroundLight: string
+  /** 浅色主题专用背景视频；留空则沿用暗色背景视频 */
+  backgroundVideoLight: string
 }
 
 export interface BackupInfo {

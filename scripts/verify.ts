@@ -9,6 +9,7 @@ import { config } from '../src/config'
 import { getSearchEntries, matchesQuery, normalizeQuery } from '../src/utils/search'
 import { parseListTxt } from '../server/lib/importList.mjs'
 import { renderListTxt } from '../server/lib/export.mjs'
+import { safeHttpUrl } from '../src/utils/url'
 
 // 打包产物在 node_modules/.cache 下，所以按项目根目录解析数据文件
 const text = readFileSync(resolve(process.cwd(), 'public/list.txt'), 'utf8')
@@ -123,6 +124,22 @@ expect(
   JSON.stringify(csvParsed.songs[0]),
 )
 
+// 3b) CSV 前面带无分隔符的主播信息时，也要继续扫描到真正的 CSV 表头
+const csvWithMeta = ['示例主播', 'https://live.bilibili.com/1', '类型,歌名,原唱', '中文·流行,渡口,蔡琴'].join('\n')
+const csvWithMetaFront = parseSongList(csvWithMeta)
+const csvWithMetaBack = parseListTxt(csvWithMeta)
+expect(
+  '带主播信息的 CSV 不会被误判成 TSV，且前后端一致',
+  csvWithMetaFront.songs[0]?.title === '渡口' &&
+    signature(csvWithMetaFront.songs) === signature(csvWithMetaBack.songs),
+  `${csvWithMetaFront.songs.length} vs ${csvWithMetaBack.songs.length} 条`,
+)
+const tsvWithCommaMeta = ['主播,测试', '类型\t歌名\t原唱', '中文·流行\t渡口\t蔡琴'].join('\n')
+expect(
+  'TSV 主播名里的逗号不会抢跑分隔符识别',
+  parseSongList(tsvWithCommaMeta).songs[0]?.title === '渡口' && parseListTxt(tsvWithCommaMeta).songs[0]?.title === '渡口',
+)
+
 // 4) 守卫：没有语种特征的值不能被误拆
 const guard = parseSongList(['曲风\t歌名', '摇滚/流行\t某首歌'].join('\n'))
 expect(
@@ -182,5 +199,12 @@ const copyPlain = config.copyTemplate({ title: '阿刁', singer: '赵雷', sc: '
 expect('复制文本是「点歌 歌名」，不带歌手', copyPlain === '点歌 阿刁', copyPlain)
 const copyWithSc = config.copyTemplate({ title: '吉祥话', singer: '泠鸢yousa', sc: '水晶球' })
 expect('有 SC 标记时才补礼物名', copyWithSc === '点歌 吉祥话（水晶球）', copyWithSc)
+
+// 9) 前台渲染旧静态数据时，也只放行 http / https 链接
+expect('安全链接保留原值', safeHttpUrl('https://live.bilibili.com/1') === 'https://live.bilibili.com/1')
+expect(
+  'javascript、data 和相对链接不会进入 href',
+  safeHttpUrl('javascript:alert(1)') === '' && safeHttpUrl('data:text/html,test') === '' && safeHttpUrl('/admin') === '',
+)
 console.log(failed === 0 ? '\n全部检查通过' : `\n${failed} 项检查未通过`)
 process.exit(failed === 0 ? 0 : 1)

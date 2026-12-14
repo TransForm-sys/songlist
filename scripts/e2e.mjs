@@ -286,6 +286,51 @@ await page.goto(BASE, { waitMs: 1200 })
 const themeReload = await page.run(`return document.documentElement.dataset.theme`)
 check('刷新后主题保持', themeReload === themeAfter.now, themeReload)
 
+if (cookie) {
+  await fetch(`${BASE}api/admin/settings`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({
+      settings: {
+        backgroundVideo: '/missing-dark-video.mp4',
+        backgroundVideoLight: '/missing-light-video.mp4',
+      },
+    }),
+  })
+  await page.run(`localStorage.setItem('vtuber-song-list:theme', 'dark'); return true`)
+  await page.goto(BASE, { waitMs: 500 })
+  const darkVideoGone = await page.waitGone('[data-testid=stage-video]', 6000)
+
+  const lightRequest = page.cdp.once('Fetch.requestPaused', page.session, 6000)
+  await page.cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*missing-light-video.mp4*' }] }, page.session)
+  await page.click('[data-testid=theme-toggle]')
+  let paused = null
+  try {
+    paused = await lightRequest
+    const retry = await page.run(`
+      const video = document.querySelector('[data-testid=stage-video]')
+      return { present: Boolean(video), src: video?.getAttribute('src') ?? '', theme: document.documentElement.dataset.theme }
+    `)
+    check(
+      '暗色视频失败后，切到浅色会尝试另一套视频',
+      darkVideoGone && retry.present && retry.src.includes('missing-light-video.mp4') && retry.theme === 'light',
+      JSON.stringify(retry),
+    )
+  } finally {
+    if (paused) {
+      await page.cdp.send('Fetch.failRequest', { requestId: paused.requestId, errorReason: 'Failed' }, page.session)
+    }
+    await page.cdp.send('Fetch.disable', {}, page.session)
+  }
+
+  await fetch(`${BASE}api/admin/settings`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ settings: { backgroundVideo: '', backgroundVideoLight: '' } }),
+  })
+  await page.goto(BASE, { waitMs: 700 })
+}
+
 /* ------------------------------ 左右切换 ------------------------------ */
 await page.click('[data-testid=side-switch]')
 await sleep(400)

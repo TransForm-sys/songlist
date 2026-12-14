@@ -13,6 +13,7 @@
  *   TRUST_PROXY=0          不信任 X-Forwarded-For（默认信任，用于 nginx 反代）
  */
 import { createServer } from 'node:http'
+import { isIP } from 'node:net'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -142,6 +143,11 @@ if (countSongs(db) === 0) {
       }
       bootLines.push(`已从 ${listFile.replace(ROOT + '\\', '').replace(ROOT + '/', '')} 导入 ${parsed.songs.length} 首歌`)
     } catch (error) {
+      try {
+        if (db.isTransaction) db.exec('ROLLBACK')
+      } catch {
+        /* 回滚失败也不能掩盖最初的导入错误 */
+      }
       bootLines.push(`导入静态歌单失败：${error.message}`)
     }
   } else {
@@ -159,11 +165,14 @@ pruneOrphanFiles(db, config.backupsDir)
 const api = createApi({ db, config })
 
 function clientIp(req) {
+  const remote = req.socket.remoteAddress ?? ''
   if (config.trustProxy) {
     const header = req.headers['x-forwarded-for']
-    if (header) return String(header).split(',')[0].trim()
+    // nginx 的 $proxy_add_x_forwarded_for 会把真实客户端追加到最右侧；首值可由访客伪造。
+    const candidate = header ? String(header).split(',').at(-1)?.trim() : ''
+    if (candidate && isIP(candidate)) return candidate
   }
-  return req.socket.remoteAddress ?? ''
+  return remote
 }
 
 function logRequest(req, status, startedAt, extra = '') {
@@ -235,6 +244,7 @@ function handleStatic(req, res, pathname) {
 
   // 上传的图片
   if (pathname.startsWith('/uploads/')) {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'none'; sandbox")
     const file = safeJoin(config.uploadsDir, pathname.slice('/uploads'.length))
     if (file && serveFile(req, res, file)) return
     sendError(res, 404, '图片不存在')
@@ -284,11 +294,18 @@ function handleStatic(req, res, pathname) {
 }
 
 const server = createServer((req, res) => {
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
+  let url
+  try {
+    url = new URL(req.url ?? '/', 'http://localhost')
+  } catch {
+    sendError(res, 400, '请求 URL 不合法')
+    return
+  }
   if (url.pathname.startsWith('/api/')) {
     handleApi(req, res, url).catch((error) => {
+      const status = error?.statusCode ?? 500
       console.error('[api] 未捕获错误:', error)
-      if (!res.writableEnded) sendError(res, 500, '服务器内部错误')
+      if (!res.writableEnded) sendError(res, status, error?.message ?? '服务器内部错误')
     })
     return
   }
