@@ -2,7 +2,9 @@
  * 极简 HTTP 工具：路由、JSON 读写、cookie、静态文件。
  * 不引第三方框架，服务器上零安装成本。
  */
-import { createReadStream, statSync } from 'node:fs'
+import { createReadStream, readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 
 /* ------------------------------ cookie ------------------------------ */
@@ -113,6 +115,45 @@ export function sendError(res, status, message) {
   sendJson(res, { error: message, status }, status)
 }
 
+function etagMatches(header, etag) {
+  if (!header) return false
+  const target = etag.replace(/^W\//, '')
+  return String(header)
+    .split(',')
+    .some((value) => {
+      const candidate = value.trim()
+      return candidate === '*' || candidate.replace(/^W\//, '') === target
+    })
+}
+
+/** 公开读接口：允许浏览器/网关缓存，但每次用 ETag 协商，数据没变就回 304 */
+export function sendCacheableJson(req, res, data, { etagPayload = data } = {}) {
+  const body = Buffer.from(JSON.stringify(data), 'utf8')
+  const etag = `W/"${createHash('sha1').update(JSON.stringify(etagPayload)).digest('base64url')}"`
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'public, no-cache',
+    ETag: etag,
+    Vary: 'Accept-Encoding',
+  }
+  if (etagMatches(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, headers)
+    res.end()
+    return
+  }
+  let payload = body
+  if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && body.length > 1024) {
+    const compressed = gzipSync(body)
+    if (compressed.length < body.length) {
+      payload = compressed
+      headers['Content-Encoding'] = 'gzip'
+    }
+  }
+  headers['Content-Length'] = payload.length
+  res.writeHead(200, headers)
+  res.end(payload)
+}
+
 /* ------------------------------ 路由 ------------------------------ */
 
 function compile(pattern) {
@@ -200,7 +241,37 @@ export function safeJoin(root, urlPath) {
   return target
 }
 
-export function serveFile(req, res, filePath, { download = null } = {}) {
+function parseRange(header, size) {
+  if (!header || size === 0) return null
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim())
+  if (!match || (match[1] === '' && match[2] === '')) return null
+
+  let start
+  let end
+  if (match[1] === '') {
+    const suffix = Number(match[2])
+    if (suffix === 0) return 'unsatisfiable'
+    start = Math.max(0, size - suffix)
+    end = size - 1
+  } else {
+    start = Number(match[1])
+    end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1)
+    if (start >= size || start > end) return 'unsatisfiable'
+  }
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return null
+  return { start, end }
+}
+
+function fileNotModified(req, stat, etag) {
+  const inm = req.headers['if-none-match']
+  if (inm) return etagMatches(inm, etag)
+  const ims = req.headers['if-modified-since']
+  if (!ims) return false
+  const since = Date.parse(ims)
+  return Number.isFinite(since) && since >= Math.floor(stat.mtimeMs / 1000) * 1000
+}
+
+export function serveFile(req, res, filePath, { download = null, immutable = false } = {}) {
   let stat
   try {
     stat = statSync(filePath)
@@ -208,24 +279,77 @@ export function serveFile(req, res, filePath, { download = null } = {}) {
     return false
   }
   if (!stat.isFile()) return false
-  const headers = {
-    'Content-Type': mimeOf(filePath),
-    'Content-Length': stat.size,
+
+  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`
+  // 带 hash 的构建产物和文件名唯一的上传资源都可以长缓存；下载备份不缓存。
+  const cacheControl = download
+    ? 'no-store'
+    : immutable || /-[A-Za-z0-9_-]{8,}\.(js|css)$/.test(filePath)
+      ? 'public, max-age=31536000, immutable'
+      : 'no-cache'
+  const contentType = mimeOf(filePath)
+  const compressible = /^(text\/|application\/(json|javascript|xml)|image\/svg\+xml)/.test(contentType)
+  const baseHeaders = {
+    'Cache-Control': cacheControl,
+    ETag: etag,
     'Last-Modified': stat.mtime.toUTCString(),
+    'Accept-Ranges': 'bytes',
     'X-Content-Type-Options': 'nosniff',
   }
+  if (compressible) baseHeaders.Vary = 'Accept-Encoding'
+
+  if (fileNotModified(req, stat, etag)) {
+    res.writeHead(304, baseHeaders)
+    res.end()
+    return true
+  }
+
+  const headers = { ...baseHeaders, 'Content-Type': contentType }
   if (download) {
     headers['Content-Disposition'] = `attachment; filename="${download}"; filename*=UTF-8''${encodeURIComponent(download)}`
   }
-  // 带 hash 的构建产物可以长缓存，其他文件短缓存
-  headers['Cache-Control'] = /-[A-Za-z0-9_-]{8,}\.(js|css)$/.test(filePath)
-    ? 'public, max-age=31536000, immutable'
-    : 'no-cache'
-  res.writeHead(200, headers)
-  if (req.method === 'HEAD') {
+
+  let start = 0
+  let end = stat.size - 1
+  let status = 200
+  const range = req.method === 'GET' ? parseRange(req.headers.range, stat.size) : null
+  if (range === 'unsatisfiable') {
+    res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${stat.size}`, 'Content-Length': 0 })
+    res.end()
+    return true
+  }
+  if (range) {
+    start = range.start
+    end = range.end
+    status = 206
+    headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`
+  }
+
+  // 文本资源 gzip：Range 请求和 HEAD 不压缩，图片/视频本身已压缩也不重复压。
+  const acceptsGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
+  if (status === 200 && req.method === 'GET' && compressible && acceptsGzip && stat.size > 1024) {
+    try {
+      const compressed = gzipSync(readFileSync(filePath))
+      if (compressed.length < stat.size) {
+        headers['Content-Encoding'] = 'gzip'
+        headers['Content-Length'] = compressed.length
+        res.writeHead(200, headers)
+        res.end(compressed)
+        return true
+      }
+    } catch {
+      sendError(res, 500, '文件读取失败')
+      return true
+    }
+  }
+
+  headers['Content-Length'] = end - start + 1
+
+  res.writeHead(status, headers)
+  if (req.method === 'HEAD' || stat.size === 0) {
     res.end()
   } else {
-    const stream = createReadStream(filePath)
+    const stream = createReadStream(filePath, { start, end })
     stream.on('error', () => {
       if (res.headersSent) {
         // 响应头或部分内容已经发出，无法再改状态码，只安全终止当前响应

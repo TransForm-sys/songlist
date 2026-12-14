@@ -174,6 +174,14 @@ try {
   check('歌曲字段完整', Boolean(SEED_FIRST) && 'singer' in (songs.json?.songs?.[0] ?? {}), JSON.stringify(songs.json?.songs?.[0]))
   check('meta 带上了主播信息', Boolean(SEED_STREAMER), SEED_STREAMER)
 
+  const songsEtag = songs.headers.get('etag')
+  const songs304 = await api('GET', '/api/songs', { headers: { 'if-none-match': songsEtag ?? '' } })
+  check(
+    '公开歌单接口支持 ETag 304',
+    Boolean(songsEtag) && songs304.status === 304 && (songs.headers.get('cache-control') ?? '').includes('no-cache'),
+    `etag=${songsEtag} status=${songs304.status}`,
+  )
+
   const profile = await api('GET', '/api/profile')
   check('静态 profile.json 已被灌入', profile.json?.tags?.length > 0, profile.json?.title)
 
@@ -428,6 +436,9 @@ try {
   const readProfile = await api('GET', '/api/profile')
   check('主播资料保存并可读回', savedProfile.json?.ok === true && readProfile.json?.blocks?.[0]?.title === '公告')
 
+  const profile304 = await api('GET', '/api/profile', { headers: { 'if-none-match': readProfile.headers.get('etag') ?? '' } })
+  check('公开资料接口支持 ETag 304', profile304.status === 304, `HTTP ${profile304.status}`)
+
   const badProfile = await api('PUT', '/api/admin/profile', { body: { profile: { blocks: '不是数组' } } })
   check('资料格式错误被拒绝', badProfile.status === 400, badProfile.json?.error)
 
@@ -461,6 +472,29 @@ try {
     '上传资源带 nosniff 与脚本隔离 CSP',
     img.headers.get('x-content-type-options') === 'nosniff' && (img.headers.get('content-security-policy') ?? '').includes('sandbox'),
   )
+  check(
+    '上传资源长缓存并支持 Range/ETag',
+    (img.headers.get('cache-control') ?? '').includes('immutable') &&
+      img.headers.get('accept-ranges') === 'bytes' &&
+      Boolean(img.headers.get('etag')),
+    img.headers.get('cache-control'),
+  )
+
+  const img304 = await fetch(`${BASE}${upload.json.url}`, { headers: { 'if-none-match': img.headers.get('etag') ?? '' } })
+  check('上传资源条件请求返回 304', img304.status === 304, `HTTP ${img304.status}`)
+
+  const imgRange = await fetch(`${BASE}${upload.json.url}`, { headers: { range: 'bytes=0-9' } })
+  const imgRangeBytes = Buffer.from(await imgRange.arrayBuffer())
+  check(
+    '上传资源 Range 返回 206 和正确片段',
+    imgRange.status === 206 &&
+      imgRangeBytes.length === 10 &&
+      imgRange.headers.get('content-range') === `bytes 0-9/${upload.json.bytes}`,
+    `HTTP ${imgRange.status} ${imgRange.headers.get('content-range')}`,
+  )
+
+  const imgBadRange = await fetch(`${BASE}${upload.json.url}`, { headers: { range: 'bytes=999999999-' } })
+  check('不可满足 Range 返回 416', imgBadRange.status === 416, `HTTP ${imgBadRange.status}`)
 
   const badUpload = await api('POST', '/api/admin/upload', { body: { filename: 'a.txt', dataUrl: 'data:text/plain;base64,aGk=' } })
   check('非图片格式被拒绝', badUpload.status === 400, badUpload.json?.error)
@@ -499,6 +533,15 @@ try {
   const staticProfile = join(staticDir, 'profile.json')
   check('数据库写入后同步再生了静态 list.txt', existsSync(staticList) && readFileSync(staticList, 'utf8').startsWith('测试主播'))
   check('静态 profile.json 也同步了', existsSync(staticProfile) && JSON.parse(readFileSync(staticProfile, 'utf8')).title === '副标题')
+
+  writeFileSync(join(staticDir, 'gzip-probe.txt'), 'x'.repeat(5000), 'utf8')
+  const gzipRaw = await rawRequest('GET /gzip-probe.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n')
+  check(
+    '静态文本支持 gzip 和 Vary',
+    gzipRaw.startsWith('HTTP/1.1 200') && /content-encoding: gzip/i.test(gzipRaw) && /vary: accept-encoding/i.test(gzipRaw),
+  )
+  const identityRaw = await rawRequest('GET /gzip-probe.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n')
+  check('不接受 gzip 时返回原始文本', identityRaw.startsWith('HTTP/1.1 200') && !/content-encoding: gzip/i.test(identityRaw))
 
   /* ---------------- 备份与回滚 ---------------- */
   console.log('\n【备份与回滚】')

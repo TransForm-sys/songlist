@@ -299,6 +299,16 @@ if (cookie) {
   })
   await page.run(`localStorage.setItem('vtuber-song-list:theme', 'dark'); return true`)
   await page.goto(BASE, { waitMs: 500 })
+  await page.run(`
+    Object.defineProperty(navigator, 'connection', {
+      configurable: true,
+      value: { saveData: false, effectiveType: '4g', downlink: 10 },
+    })
+    return true
+  `)
+  await page.viewport(1000, 900)
+  await page.viewport(1280, 900)
+  await sleep(300)
   const darkVideoGone = await page.waitGone('[data-testid=stage-video]', 6000)
 
   const lightRequest = page.cdp.once('Fetch.requestPaused', page.session, 6000)

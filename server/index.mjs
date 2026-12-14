@@ -246,7 +246,7 @@ function handleStatic(req, res, pathname) {
   if (pathname.startsWith('/uploads/')) {
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'none'; sandbox")
     const file = safeJoin(config.uploadsDir, pathname.slice('/uploads'.length))
-    if (file && serveFile(req, res, file)) return
+    if (file && serveFile(req, res, file, { immutable: true })) return
     sendError(res, 404, '图片不存在')
     return logRequest(req, 404, startedAt)
   }

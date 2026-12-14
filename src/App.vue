@@ -127,13 +127,24 @@ const showVideoBg = computed(
  * · 窄屏：**只有没设背景图时**才用视频兜底 —— 否则手机上就是一片黑
  *   （设了背景图就优先用图，省流量、也避开 iOS 的自动播放限制）
  * · 用户开了「减少动态效果」时一律不用视频
+ * · 省流模式 / 2G / 3G / 低带宽时不用视频，先把带宽让给歌单和背景图
  */
 function syncVideoPolicy() {
   if (typeof window === 'undefined') return
   const wide = window.matchMedia('(min-width: 1024px)').matches
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const hasImage = Boolean(posterUrl.value)
-  canUseVideo.value = !reduceMotion && (wide || !hasImage)
+  const connection = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string; downlink?: number }
+  }).connection
+  const slowNetwork = Boolean(
+    connection?.saveData ||
+      connection?.effectiveType === 'slow-2g' ||
+      connection?.effectiveType === '2g' ||
+      connection?.effectiveType === '3g' ||
+      (typeof connection?.downlink === 'number' && connection.downlink < 1.5),
+  )
+  canUseVideo.value = !reduceMotion && !slowNetwork && (wide || !hasImage)
 }
 
 const avatarUrl = computed(() => (profile.value?.avatar ?? '').trim())
@@ -214,6 +225,10 @@ onMounted(() => {
   const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   wideQuery.addEventListener('change', syncVideoPolicy)
   motionQuery.addEventListener('change', syncVideoPolicy)
+  const connection = (navigator as Navigator & {
+    connection?: { addEventListener?: (type: 'change', listener: () => void) => void }
+  }).connection
+  connection?.addEventListener?.('change', syncVideoPolicy)
   // 数据是异步加载的：背景图/视频到了之后再评估一次；切换视频后允许重新尝试播放
   watch(posterUrl, () => syncVideoPolicy())
   watch(videoUrl, () => {

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import {
   createRouter,
   sendJson,
+  sendCacheableJson,
   parseCookies,
   serializeCookie,
 } from './lib/http.mjs'
@@ -207,9 +208,9 @@ export function createApi({ db, config }) {
   }))
 
   /** 前台读这个：meta + 全部歌曲 */
-  router.get('/api/songs', () => {
+  router.get('/api/songs', (ctx) => {
     const settings = getSettings(db)
-    return {
+    const payload = {
       meta: {
         streamerName: settings.streamerName,
         liveUrl: settings.liveUrl,
@@ -234,11 +235,14 @@ export function createApi({ db, config }) {
         note: song.note,
       })),
       total: countSongs(db),
-      generatedAt: Date.now(),
     }
+    // generatedAt 只是诊断字段，不参与 ETag，否则每次请求都会因为时间戳不同而无法 304。
+    sendCacheableJson(ctx.req, ctx.res, { ...payload, generatedAt: Date.now() }, { etagPayload: payload })
   })
 
-  router.get('/api/profile', () => getProfile(db) ?? null)
+  router.get('/api/profile', (ctx) => {
+    sendCacheableJson(ctx.req, ctx.res, getProfile(db) ?? null)
+  })
 
   /* ------------------------------ 登录 ------------------------------ */
 
