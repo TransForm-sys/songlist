@@ -80,7 +80,7 @@ export function splitCsvLine(line) {
       } else {
         current += char
       }
-    } else if (char === '"') {
+    } else if (char === '"' && current === '') {
       inQuotes = true
     } else if (char === ',') {
       out.push(current)
@@ -118,16 +118,28 @@ export function parseListTxt(text) {
 
   const header = splitLine(lines[headerIndex]).map(cleanCell)
   const languageColumn = matchColumn(header, /语种|语言/)
+  const combinedHeader = matchColumn(header, /语种\s*[·・/／|｜]\s*曲风/)
+  const typeColumn = matchColumn(header, /类型|分类|类别/)
+  const explicitGenre = matchColumn(header, /曲风|风格/)
+  const hasSeparateGenre = explicitGenre >= 0 && explicitGenre !== combinedHeader
+  const titleColumn = matchColumn(header, /歌名|曲名|歌曲名/)
   const columns = {
-    title: matchColumn(header, /歌名|曲名|歌曲名/),
+    title: titleColumn,
     singer: matchColumn(header, /歌手|唱见|原唱|演唱/),
     language: languageColumn,
-    genre: matchColumn(header, /曲风|风格|类型|分类/),
+    genre: hasSeparateGenre ? explicitGenre : typeColumn >= 0 ? typeColumn : -1,
     sc: matchColumn(header, /\bsc\b|superchat|super chat|礼物/i),
     note: matchColumn(header, /备注|说明/),
-    isNew: header[0] && /^新|新歌$|^new$/i.test(header[0]) ? 0 : -1,
-    // 没有独立语种列时，把「类型/分类」当合并列（中文·流行）拆开
-    combined: languageColumn < 0 ? matchColumn(header, /类型|分类|类别|语种\s*[·・/／|｜]\s*曲风/) : -1,
+    isNew: titleColumn > 0 && /^新|新歌$|^new$/i.test(header[0] ?? '') ? 0 : -1,
+    // 没有独立语种列，且没有独立曲风列时，才把「类型/分类」当合并列（中文·流行）拆开
+    combined:
+      languageColumn < 0
+        ? combinedHeader >= 0
+          ? combinedHeader
+          : !hasSeparateGenre && typeColumn >= 0
+            ? typeColumn
+            : -1
+        : -1,
   }
 
   // 列名行之前的内容是主播信息（主播名 / 直播间链接）

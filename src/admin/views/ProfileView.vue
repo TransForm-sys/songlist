@@ -11,6 +11,7 @@ import AdminSelect from '../components/AdminSelect.vue'
 import { api } from '../api'
 import { useAdminToast } from '../useToast'
 import type { Profile, ProfileBlock } from '../../types'
+import { safeHttpUrl } from '../../utils/url'
 
 const { show, error } = useAdminToast()
 
@@ -52,9 +53,19 @@ function toDirty(block: ProfileBlock): DirtyBlock {
     items: [],
     pairs: [],
   }
-  if (block.type === 'notice' || block.type === 'text') base.content = block.content ?? ''
-  else if (block.type === 'list') base.items = [...(block.items ?? [])]
-  else base.pairs = (block.items ?? []).map((item) => ({ ...item }))
+  if (block.type === 'notice' || block.type === 'text') {
+    base.content = typeof block.content === 'string' ? block.content : ''
+  } else if (block.type === 'list') {
+    base.items = Array.isArray(block.items)
+      ? block.items.filter((item): item is string => typeof item === 'string')
+      : []
+  } else {
+    base.pairs = Array.isArray(block.items)
+      ? block.items
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({ label: String(item.label ?? ''), value: String(item.value ?? '') }))
+      : []
+  }
   return base
 }
 
@@ -64,13 +75,21 @@ async function load() {
   try {
     const { profile } = await api.getProfile()
     const data: Profile = profile ?? {}
-    form.title = data.title ?? ''
-    form.bio = data.bio ?? ''
-    form.avatar = data.avatar ?? ''
-    form.cover = data.cover ?? ''
-    form.tags = [...(data.tags ?? [])]
-    form.links = (data.links ?? []).map((link) => ({ ...link }))
-    form.blocks = (data.blocks ?? []).map(toDirty)
+    form.title = typeof data.title === 'string' ? data.title : ''
+    form.bio = typeof data.bio === 'string' ? data.bio : ''
+    form.avatar = typeof data.avatar === 'string' ? data.avatar : ''
+    form.cover = typeof data.cover === 'string' ? data.cover : ''
+    form.tags = (Array.isArray(data.tags) ? data.tags : [])
+      .filter((tag): tag is string => typeof tag === 'string')
+    form.links = (Array.isArray(data.links) ? data.links : [])
+      .filter((link) => link && typeof link === 'object')
+      .map((link) => ({
+        label: typeof link.label === 'string' ? link.label : '',
+        url: typeof link.url === 'string' ? link.url : '',
+      }))
+    form.blocks = (Array.isArray(data.blocks) ? data.blocks : [])
+      .filter((block) => block && ['notice', 'text', 'list', 'kv'].includes(block.type))
+      .map(toDirty)
   } catch (err) {
     loadError.value = (err as Error).message
   } finally {
@@ -475,9 +494,10 @@ onMounted(() => void load())
           <div v-if="form.links.length" class="adm-preview-tags">
             <a
               v-for="(link, index) in form.links.filter((l) => l.label.trim() || l.url.trim())"
+              v-show="safeHttpUrl(link.url)"
               :key="index"
               class="adm-preview-link"
-              :href="link.url || '#'"
+              :href="safeHttpUrl(link.url) || '#'"
               target="_blank"
               rel="noopener noreferrer"
             >

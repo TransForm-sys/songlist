@@ -10,7 +10,7 @@
  *   STATIC_DIR             前端构建产物目录（默认 dist）
  *   BACKUP_KEEP            保留备份份数（默认 60）
  *   COOKIE_SECURE=1        走 HTTPS 时把 cookie 标记为 Secure
- *   TRUST_PROXY=0          不信任 X-Forwarded-For（默认信任，用于 nginx 反代）
+ *   TRUST_PROXY=1          仅在明确位于可信反向代理之后时启用（默认关闭）
  */
 import { createServer } from 'node:http'
 import { isIP } from 'node:net'
@@ -69,7 +69,7 @@ const config = {
   staticDir: resolve(process.env.STATIC_DIR ?? join(ROOT, 'dist')),
   publicDir: join(ROOT, 'public'),
   cookieSecure: process.env.COOKIE_SECURE === '1',
-  trustProxy: process.env.TRUST_PROXY !== '0',
+  trustProxy: process.env.TRUST_PROXY === '1',
   adminPath: '/admin',
 }
 config.uploadsDir = join(config.dataDir, 'uploads')
@@ -214,11 +214,21 @@ async function handleApi(req, res, url) {
   }
   ctx.params = matched.params
 
+  if (url.pathname.startsWith('/api/admin/') && !user) {
+    sendError(res, 401, '未登录或登录已过期')
+    logRequest(req, 401, startedAt)
+    return
+  }
+
   try {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const type = String(req.headers['content-type'] ?? '')
       if (type.includes('application/json')) {
-        ctx.body = await readJson(req, { limit: 12 * 1024 * 1024 })
+        const limit =
+          url.pathname === '/api/auth/login' || url.pathname === '/api/admin/password'
+            ? 16 * 1024
+            : 12 * 1024 * 1024
+        ctx.body = await readJson(req, { limit })
       }
     }
 
@@ -233,7 +243,7 @@ async function handleApi(req, res, url) {
     else console.warn(`[api] ${status} ${req.method} ${req.url} - ${error?.message ?? error}`)
     if (!res.writableEnded) {
       if (cookiesToSet.length) res.setHeader('Set-Cookie', cookiesToSet)
-      sendError(res, status, error?.message ?? '服务器内部错误')
+      sendError(res, status, status >= 500 ? '服务器内部错误' : error?.message ?? '请求失败')
     }
     logRequest(req, status, startedAt, status >= 500 ? ` <- ${error?.message}` : '')
   }
@@ -297,6 +307,7 @@ const server = createServer((req, res) => {
   let url
   try {
     url = new URL(req.url ?? '/', 'http://localhost')
+    decodeURIComponent(url.pathname)
   } catch {
     sendError(res, 400, '请求 URL 不合法')
     return
@@ -305,7 +316,7 @@ const server = createServer((req, res) => {
     handleApi(req, res, url).catch((error) => {
       const status = error?.statusCode ?? 500
       console.error('[api] 未捕获错误:', error)
-      if (!res.writableEnded) sendError(res, status, error?.message ?? '服务器内部错误')
+      if (!res.writableEnded) sendError(res, status, status >= 500 ? '服务器内部错误' : error?.message ?? '请求失败')
     })
     return
   }

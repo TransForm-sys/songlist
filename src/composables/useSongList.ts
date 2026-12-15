@@ -152,7 +152,9 @@ async function loadFromApi(): Promise<boolean> {
   const payload = await fetchApi<SongsPayload>(config.api.songsUrl, config.api.timeoutMs)
   if (!payload || !Array.isArray(payload.songs)) return false
 
-  songs.value = payload.songs.map((song, index) => ({
+  songs.value = payload.songs
+    .filter((song) => Boolean(song) && typeof song === 'object')
+    .map((song, index) => ({
     id: Number.isFinite(song.id) ? song.id : index,
     isNew: Boolean(song.isNew),
     title: String(song.title ?? ''),
@@ -203,8 +205,14 @@ async function load() {
   status.value = 'loading'
   error.value = null
 
-  // 1) 后端接口优先
-  if (await loadFromApi()) {
+  // 1) 后端接口优先（响应结构异常时也继续走静态回退，不能把状态卡在 loading）
+  let fromApi = false
+  try {
+    fromApi = await loadFromApi()
+  } catch {
+    fromApi = false
+  }
+  if (fromApi) {
     status.value = 'ready'
     void loadProfile()
     return

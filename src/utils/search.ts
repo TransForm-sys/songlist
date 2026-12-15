@@ -25,15 +25,15 @@ function toPinyin(value: string, first: boolean): string {
       pattern: first ? 'first' : 'pinyin',
       nonZh: 'consecutive',
     }) as string[]
-    return parts.join('').toLowerCase()
+    return parts.join('').toLowerCase().replace(/\s+/g, '')
   } catch {
     return ''
   }
 }
 
 function entryOf(song: Song): SearchEntry {
-  const title = song.title.toLowerCase()
-  const singer = song.singer.toLowerCase()
+  const title = song.title.toLowerCase().replace(/\s+/g, '')
+  const singer = song.singer.toLowerCase().replace(/\s+/g, '')
   return {
     title,
     singer,

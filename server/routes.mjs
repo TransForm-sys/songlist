@@ -109,7 +109,18 @@ function bad(status, message) {
 }
 
 function str(value, fallback = '') {
-  return value === undefined || value === null ? fallback : String(value)
+  if (value === undefined || value === null) return fallback
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value)
+  }
+  return fallback
+}
+
+function attachmentHeader(filename) {
+  const name = String(filename)
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`
 }
 
 function isPlainObject(value) {
@@ -150,8 +161,9 @@ function buildFilters(query = {}, skip = null) {
   const params = []
   const q = normalizeSearchTerm(query.q)
   if (q) {
-    clauses.push('search_blob LIKE ?')
-    params.push(`%${q}%`)
+    const escaped = q.replace(/[!%_]/g, '!$&')
+    clauses.push("search_blob LIKE ? ESCAPE '!'")
+    params.push(`%${escaped}%`)
   }
   const addMulti = (key, column) => {
     if (skip === key) return
@@ -421,6 +433,7 @@ export function createApi({ db, config }) {
 
   router.put('/api/admin/songs/:id', async (ctx) => {
     requireUser(ctx)
+    if (!isPlainObject(ctx.body)) throw bad(400, '请求体必须是 JSON 对象')
     const id = Number(ctx.params.id)
     const row = db.prepare('SELECT * FROM songs WHERE id = ?').get(id)
     if (!row) throw bad(404, '这首歌不存在')
@@ -623,7 +636,8 @@ export function createApi({ db, config }) {
 
   router.put('/api/admin/profile', async (ctx) => {
     requireUser(ctx)
-    const profile = ctx.body?.profile ?? ctx.body
+    if (!isPlainObject(ctx.body)) throw bad(400, '资料格式不正确')
+    const profile = Object.hasOwn(ctx.body, 'profile') ? ctx.body.profile : ctx.body
     if (profile !== null && !isPlainObject(profile)) throw bad(400, '资料格式不正确')
     if (profile?.blocks !== undefined && profile?.blocks !== null && !Array.isArray(profile.blocks)) {
       throw bad(400, 'blocks 必须是数组')
@@ -634,9 +648,40 @@ export function createApi({ db, config }) {
     if (profile?.links !== undefined && profile?.links !== null && !Array.isArray(profile.links)) {
       throw bad(400, 'links 必须是数组')
     }
+    for (const key of ['title', 'bio', 'avatar', 'cover']) {
+      if (profile?.[key] !== undefined && profile?.[key] !== null && typeof profile[key] !== 'string') {
+        throw bad(400, `${key} 必须是字符串`)
+      }
+    }
+    if (profile?.tags && !profile.tags.every((tag) => typeof tag === 'string')) {
+      throw bad(400, 'tags 必须是字符串数组')
+    }
     for (const link of profile?.links ?? []) {
-      if (!isPlainObject(link) || !str(link.label).trim()) throw bad(400, '链接文字不能为空')
+      if (!isPlainObject(link) || typeof link.label !== 'string' || !link.label.trim()) {
+        throw bad(400, '链接文字不能为空')
+      }
+      if (typeof link.url !== 'string') throw bad(400, '链接地址只支持有效的 http / https 地址')
       validateHttpUrl(link.url, '链接地址')
+    }
+    for (const block of profile?.blocks ?? []) {
+      if (!isPlainObject(block) || !['notice', 'text', 'list', 'kv'].includes(block.type)) {
+        throw bad(400, 'blocks 条目类型不正确')
+      }
+      if (block.title !== undefined && typeof block.title !== 'string') throw bad(400, 'block.title 必须是字符串')
+      if (block.type === 'list') {
+        if (!Array.isArray(block.items) || !block.items.every((item) => typeof item === 'string')) {
+          throw bad(400, 'list.items 必须是字符串数组')
+        }
+      } else if (block.type === 'kv') {
+        if (
+          !Array.isArray(block.items) ||
+          !block.items.every((item) => isPlainObject(item) && typeof item.label === 'string' && typeof item.value === 'string')
+        ) {
+          throw bad(400, 'kv.items 必须是 label/value 字符串数组')
+        }
+      } else if (block.content !== undefined && typeof block.content !== 'string') {
+        throw bad(400, 'block.content 必须是字符串')
+      }
     }
 
     maybeAutoBackup(db, config.backupsDir, 'auto')
@@ -654,9 +699,10 @@ export function createApi({ db, config }) {
 
   router.put('/api/admin/settings', async (ctx) => {
     requireUser(ctx)
-    const patch = ctx.body?.settings ?? ctx.body ?? {}
+    if (!isPlainObject(ctx.body)) throw bad(400, '设置格式不正确')
+    const patch = ctx.body.settings ?? ctx.body
     if (!isPlainObject(patch)) throw bad(400, '设置格式不正确')
-    const unknown = Object.keys(patch).filter((key) => !(key in DEFAULT_SETTINGS))
+    const unknown = Object.keys(patch).filter((key) => !Object.hasOwn(DEFAULT_SETTINGS, key))
     if (unknown.length) throw bad(400, `不认识的设置项：${unknown.join(', ')}`)
     if ('liveUrl' in patch && str(patch.liveUrl).trim()) validateHttpUrl(patch.liveUrl, '直播间链接')
     maybeAutoBackup(db, config.backupsDir, 'auto')
@@ -707,7 +753,9 @@ export function createApi({ db, config }) {
 
   router.post('/api/admin/backups', async (ctx) => {
     requireUser(ctx)
-    const reason = str(ctx.body?.reason, 'manual').slice(0, 40) || 'manual'
+    const rawReason = str(ctx.body?.reason, 'manual')
+    if (/[\u0000-\u001f\u007f]/.test(rawReason)) throw bad(400, '备份原因不能包含控制字符')
+    const reason = rawReason.slice(0, 40) || 'manual'
     const created = createBackup(db, config.backupsDir, reason)
     audit(db, 'backup.create', created.file, ctx.ip)
     return { ok: true, backup: created }
@@ -749,7 +797,9 @@ export function createApi({ db, config }) {
     ctx.res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': content.length,
-      'Content-Disposition': `attachment; filename="${row.file}"`,
+      'Content-Disposition': attachmentHeader(row.file),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     })
     ctx.res.end(content)
     return undefined

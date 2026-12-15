@@ -126,6 +126,7 @@ const server = spawn(process.execPath, [join(ROOT, 'server', 'index.mjs')], {
     ADMIN_PASSWORD: PASSWORD,
     LOG_LEVEL: 'silent',
     BACKUP_KEEP: '10',
+    TRUST_PROXY: '1',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
@@ -164,6 +165,9 @@ try {
   const malformedCookie = await api('GET', '/api/auth/session', { headers: { cookie: 'broken=%' } })
   check('畸形 cookie 被安全忽略', malformedCookie.status === 200 && malformedCookie.json?.authed === false)
 
+  const malformedUrl = await rawRequest('GET /%ZZ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+  check('畸形百分号路径返回 400 而不是 500', malformedUrl.startsWith('HTTP/1.1 400'), malformedUrl.split('\r\n')[0])
+
   const songs = await api('GET', '/api/songs')
   // 基线从接口读：换歌单后测试不用跟着改数字
   const SEED_TOTAL = songs.json?.total ?? 0
@@ -199,6 +203,11 @@ try {
     headers: { 'content-type': 'application/json' },
   })
   check('非法 JSON 返回 400', badJson.status === 400, badJson.json?.error)
+  const weirdLogin = await api('POST', '/api/auth/login', {
+    body: '{"username":{"toString":1},"password":"x"}',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.91' },
+  })
+  check('登录字段为恶意对象时返回 4xx 且不泄露内部错误', weirdLogin.status === 400 && weirdLogin.json?.error === '请输入用户名和密码', `HTTP ${weirdLogin.status}`)
 
   const oversized = await api('POST', '/api/auth/login', {
     body: `{"username":"admin","password":"${'x'.repeat(12 * 1024 * 1024)}"}`,
@@ -266,6 +275,8 @@ try {
   console.log('\n【增删改】')
   const nullSong = await api('POST', '/api/admin/songs', { body: null })
   check('null 歌曲输入返回 400 而不是 500', nullSong.status === 400, nullSong.json?.error)
+  const nullSongUpdate = await api('PUT', '/api/admin/songs/1', { body: null })
+  check('PUT null 歌曲更新返回 400', nullSongUpdate.status === 400, nullSongUpdate.json?.error)
 
   const created = await api('POST', '/api/admin/songs', {
     body: { title: '测试歌曲', singer: '测试歌手', language: '中文', genre: '流行', sc: '', note: '接口测试' },
@@ -286,6 +297,14 @@ try {
 
   const searchNewInitials = await api('GET', '/api/admin/songs?q=csgq2')
   check('新增的歌也能按首字母搜到', searchNewInitials.json?.total === 1, `csgq2 -> ${searchNewInitials.json?.total} 条`)
+
+  const likeUnderscore = await api('GET', '/api/admin/songs?q=_')
+  const likePercent = await api('GET', '/api/admin/songs?q=%25')
+  check(
+    '搜索中的 LIKE 通配符按普通字符处理',
+    likeUnderscore.json?.total === 0 && likePercent.json?.total === 0,
+    `_ -> ${likeUnderscore.json?.total}, % -> ${likePercent.json?.total}`,
+  )
 
   const moveUp = await api('POST', `/api/admin/songs/${newId}/move`, { body: { direction: 'up' } })
   check('上移一格可用', moveUp.json?.ok === true)
@@ -405,6 +424,13 @@ try {
 
   const badSetting = await api('PUT', '/api/admin/settings', { body: { settings: { hack: '1' } } })
   check('未知设置项被拒绝', badSetting.status === 400, badSetting.json?.error)
+  const protoSetting = await api('PUT', '/api/admin/settings', {
+    body: '{"__proto__":"polluted","constructor":"x","toString":"y"}',
+    headers: { 'content-type': 'application/json' },
+  })
+  check('设置白名单拒绝原型链键名', protoSetting.status === 400, protoSetting.json?.error)
+  const nullSettings = await api('PUT', '/api/admin/settings', { body: null })
+  check('null 设置请求体返回 400', nullSettings.status === 400, nullSettings.json?.error)
 
   const unsafeLiveUrl = await api('PUT', '/api/admin/settings', { body: { settings: { liveUrl: 'javascript:alert(1)' } } })
   check('直播间链接拒绝 javascript 协议', unsafeLiveUrl.status === 400, unsafeLiveUrl.json?.error)
@@ -441,6 +467,8 @@ try {
 
   const badProfile = await api('PUT', '/api/admin/profile', { body: { profile: { blocks: '不是数组' } } })
   check('资料格式错误被拒绝', badProfile.status === 400, badProfile.json?.error)
+  const nullProfile = await api('PUT', '/api/admin/profile', { body: null })
+  check('null 资料请求体返回 400', nullProfile.status === 400, nullProfile.json?.error)
 
   const malformedCollections = await Promise.all([
     api('PUT', '/api/admin/profile', { body: { profile: { links: false } } }),
@@ -459,6 +487,19 @@ try {
     body: { profile: { links: [{ label: '危险链接', url: 'javascript:alert(1)' }] } },
   })
   check('主播资料链接拒绝 javascript 协议', unsafeProfileLink.status === 400, unsafeProfileLink.json?.error)
+
+  const malformedProfileShapes = await Promise.all([
+    api('PUT', '/api/admin/profile', { body: { profile: { tags: [1] } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { links: [{ label: 123, url: 'https://example.com' }] } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { blocks: [{ type: 'unknown' }] } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { blocks: [{ type: 'list', items: [1] }] } } }),
+    api('PUT', '/api/admin/profile', { body: { profile: { blocks: [{ type: 'kv', items: [{ label: 'x' }] }] } } }),
+  ])
+  check(
+    '资料字段内部类型错误返回 400',
+    malformedProfileShapes.every((response) => response.status === 400),
+    malformedProfileShapes.map((response) => response.status).join('/'),
+  )
 
   /* ---------------- 上传 ---------------- */
   console.log('\n【图片上传】')
@@ -542,6 +583,8 @@ try {
   )
   const identityRaw = await rawRequest('GET /gzip-probe.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n')
   check('不接受 gzip 时返回原始文本', identityRaw.startsWith('HTTP/1.1 200') && !/content-encoding: gzip/i.test(identityRaw))
+  const qZeroRaw = await rawRequest('GET /gzip-probe.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip;q=0\r\nConnection: close\r\n\r\n')
+  check('gzip;q=0 时返回原始文本', qZeroRaw.startsWith('HTTP/1.1 200') && !/content-encoding: gzip/i.test(qZeroRaw))
 
   /* ---------------- 备份与回滚 ---------------- */
   console.log('\n【备份与回滚】')
@@ -550,6 +593,20 @@ try {
 
   const manual = await api('POST', '/api/admin/backups', { body: { reason: 'manual' } })
   check('手动备份成功', manual.json?.backup?.id > 0, manual.json?.backup?.file)
+
+  const slashBackup = await api('POST', '/api/admin/backups', { body: { reason: 'evil/name' } })
+  const slashDownload = slashBackup.json?.backup?.id
+    ? await fetch(`${BASE}/api/admin/backups/${slashBackup.json.backup.id}/download`, { headers: { cookie } })
+    : null
+  check(
+    '备份文件名会清理 reason 中的路径字符',
+    slashBackup.status === 200 &&
+      !/[/\\]/.test(slashBackup.json?.backup?.file ?? '') &&
+      slashDownload?.status === 200,
+    slashBackup.json?.backup?.file,
+  )
+  const nulBackup = await api('POST', '/api/admin/backups', { body: { reason: 'bad\u0000name' } })
+  check('备份 reason 控制字符返回 400', nulBackup.status === 400, nulBackup.json?.error)
 
   const simultaneous = await Promise.all([
     api('POST', '/api/admin/backups', { body: { reason: 'same-second' } }),
@@ -578,7 +635,13 @@ try {
     headers: { cookie },
   })
   const downloadBody = await download.text()
-  check('备份文件可下载', download.status === 200 && JSON.parse(downloadBody).songs.length > 0)
+  check(
+    '备份文件可下载且禁止缓存',
+    download.status === 200 &&
+      JSON.parse(downloadBody).songs.length > 0 &&
+      download.headers.get('cache-control') === 'no-store' &&
+      download.headers.get('x-content-type-options') === 'nosniff',
+  )
 
   const removed = await api('DELETE', `/api/admin/backups/${manual.json.backup.id}`)
   check('删除备份可用', removed.json?.ok === true)
@@ -602,6 +665,7 @@ try {
   check(
     '结构损坏的 JSON 备份不会清空曲库或新增恢复前备份',
     corruptRestore.status === 500 &&
+      corruptRestore.json?.error === '服务器内部错误' &&
       afterCorruptRestore.json?.total === beforeCorruptRestore.json?.total &&
       backupsAfterCorruptRestore.json?.backups?.length === backupsBeforeCorruptRestore.json?.backups?.length,
     corruptRestore.json?.error,

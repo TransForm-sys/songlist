@@ -140,6 +140,55 @@ expect(
   parseSongList(tsvWithCommaMeta).songs[0]?.title === '渡口' && parseListTxt(tsvWithCommaMeta).songs[0]?.title === '渡口',
 )
 
+const quoteMidField = ['歌名,歌手,语种,曲风,备注', '5" 唱片,某人,中文,流行,备注'].join('\n')
+const quoteMidFront = parseSongList(quoteMidField)
+const quoteMidBack = parseListTxt(quoteMidField)
+expect(
+  'CSV 字段中间的引号不会吞掉后续列',
+  quoteMidFront.songs[0]?.title === '5" 唱片' &&
+    quoteMidFront.songs[0]?.singer === '某人' &&
+    quoteMidFront.songs[0]?.note === '备注' &&
+    signature(quoteMidFront.songs) === signature(quoteMidBack.songs),
+  JSON.stringify(quoteMidFront.songs[0]),
+)
+
+const conflictColumns = ['类型\t曲风\t歌名', '中文·流行\t摇滚\t某首歌'].join('\n')
+const conflictFront = parseSongList(conflictColumns)
+const conflictBack = parseListTxt(conflictColumns)
+expect(
+  '同时有类型与曲风列时保留独立曲风列',
+  conflictFront.songs[0]?.genre === '摇滚' &&
+    conflictFront.songs[0]?.language === '' &&
+    signature(conflictFront.songs) === signature(conflictBack.songs),
+  JSON.stringify(conflictFront.songs[0]),
+)
+
+const newTitleColumn = ['新歌名\t歌手\t语种', '普通歌\t某人\t中文'].join('\n')
+expect(
+  '「新歌名」表头在前后端都不会误标为新歌',
+  parseSongList(newTitleColumn).songs[0]?.isNew === false && parseListTxt(newTitleColumn).songs[0]?.isNew === false,
+)
+
+const spaceSongs = [
+  {
+    id: 1,
+    isNew: false,
+    title: 'Let It Go',
+    singer: 'Idina Menzel',
+    language: '英文',
+    genre: '流行',
+    sc: '',
+    note: '',
+  },
+]
+const spaceEntries = getSearchEntries(spaceSongs)
+expect(
+  '带空格的英文歌名和歌手可被连续输入命中',
+  ['let it go', 'letitgo', 'idina menzel', 'idinamenzel'].every((query) =>
+    matchesQuery(spaceEntries[0], normalizeQuery(query)),
+  ),
+)
+
 // 4) 守卫：没有语种特征的值不能被误拆
 const guard = parseSongList(['曲风\t歌名', '摇滚/流行\t某首歌'].join('\n'))
 expect(

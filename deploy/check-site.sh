@@ -132,18 +132,18 @@ if [[ "$IS_PROXY" == "1" ]]; then
     ok "大请求体没被拦（HTTP $BIG_STATUS），上传图片不会 413"
   fi
 
-  # 登录限流依赖 X-Forwarded-For；用两次错误登录看是否返回 401 而不是 500
+  # 登录限流依赖 X-Forwarded-For；用非法 JSON 探测接口可达性（返回 400），不要用错误密码消耗限流次数
   LOGIN_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
     -X POST -H 'Content-Type: application/json' \
-    --data '{"username":"__none__","password":"__none__"}' \
+    --data '{' \
     "$TARGET/api/auth/login" 2>/dev/null)"
   [[ -n "$LOGIN_STATUS" ]] || LOGIN_STATUS=000
-  if [[ "$LOGIN_STATUS" == "401" ]]; then
-    ok "登录接口正常（错误账号返回 401）"
+  if [[ "$LOGIN_STATUS" == "400" ]]; then
+    ok "登录接口可达（非法 JSON 返回 400）"
   elif [[ "$LOGIN_STATUS" == "429" ]]; then
     info "登录被限流了（429）—— 之前失败太多次，等几分钟"
   else
-    bad "登录接口返回 $LOGIN_STATUS（期望 401）"
+    bad "登录接口返回 $LOGIN_STATUS（期望 400）"
   fi
 
   # HTTPS 与 cookie Secure 的一致性

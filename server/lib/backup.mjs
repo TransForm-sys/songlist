@@ -49,6 +49,15 @@ export function backupPath(backupsDir, file) {
   return join(backupsDir, file.replace(/[/\\]/g, ''))
 }
 
+function safeFileReason(reason) {
+  return (
+    String(reason ?? '')
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'manual'
+  )
+}
+
 export function createBackup(db, backupsDir, reason = 'manual') {
   ensureBackupDir(backupsDir)
   const createdAt = Date.now()
@@ -60,7 +69,7 @@ export function createBackup(db, backupsDir, reason = 'manual') {
     profile: getProfile(db),
     songs: listAllSongs(db),
   }
-  const file = `backup-${stamp(new Date(createdAt))}-${reason}-${randomBytes(6).toString('hex')}.json`
+  const file = `backup-${stamp(new Date(createdAt))}-${safeFileReason(reason)}-${randomBytes(6).toString('hex')}.json`
   const full = backupPath(backupsDir, file)
   const payload = JSON.stringify(snapshot, null, 2)
   writeFileSync(full, payload, { encoding: 'utf8', flag: 'wx' })
@@ -158,13 +167,15 @@ export function restoreBackup(db, backupsDir, id) {
   db.exec('BEGIN')
   try {
     db.exec('DELETE FROM songs')
+    db.exec('DELETE FROM settings')
+    if (snapshot.profile === null) db.prepare('DELETE FROM profile WHERE id = 1').run()
     let position = 1
     for (const song of snapshot.songs) {
       insertSong(db, song, Number.isFinite(song.position) ? song.position : position)
       position++
     }
-    if (snapshot.settings) saveSettings(db, snapshot.settings)
-    if (snapshot.profile) saveProfile(db, snapshot.profile)
+    saveSettings(db, snapshot.settings)
+    if (snapshot.profile !== null) saveProfile(db, snapshot.profile)
     setMeta(db, 'restored_at', String(Date.now()))
     db.exec('COMMIT')
   } catch (error) {

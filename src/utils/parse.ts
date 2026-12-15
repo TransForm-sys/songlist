@@ -69,16 +69,27 @@ function buildColumnMap(header: string[]): ColumnMap {
   if (title < 0) throw new Error('未找到「歌名」列')
 
   const language = matchColumn(header, /语种|语言|语言类别/)
+  const combinedHeader = matchColumn(header, /语种\s*[·・/／|｜]\s*曲风/)
+  const typeColumn = matchColumn(header, /类型|分类|类别/)
+  const explicitGenre = matchColumn(header, /曲风|风格/)
+  const hasSeparateGenre = explicitGenre >= 0 && explicitGenre !== combinedHeader
   const map: ColumnMap = {
     isNew: -1,
     title,
     singer: matchColumn(header, /歌手|唱见|原唱|演唱/),
     language,
-    genre: matchColumn(header, /曲风|风格|类型|分类/),
+    genre: hasSeparateGenre ? explicitGenre : typeColumn >= 0 ? typeColumn : -1,
     sc: matchColumn(header, /\bsc\b|superchat|super chat|礼物/i),
     note: matchColumn(header, /备注|说明|备注信息/),
-    // 没有独立语种列，但有「类型/分类」列时，按合并列处理（例如 中文·流行）
-    combined: language < 0 ? matchColumn(header, /类型|分类|类别|语种\s*[·・/／|｜]\s*曲风/) : -1,
+    // 没有独立语种列，且没有独立曲风列时，才把「类型/分类」当合并列处理（例如 中文·流行）
+    combined:
+      language < 0
+        ? combinedHeader >= 0
+          ? combinedHeader
+          : !hasSeparateGenre && typeColumn >= 0
+            ? typeColumn
+            : -1
+        : -1,
   }
 
   // 第一列若是「新」标记列（歌名列之前的独立列），识别出来
@@ -126,7 +137,7 @@ export function splitCsvLine(line: string): string[] {
       } else {
         current += char
       }
-    } else if (char === '"') {
+    } else if (char === '"' && current === '') {
       inQuotes = true
     } else if (char === ',') {
       out.push(current)

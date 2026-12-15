@@ -115,6 +115,38 @@ export function sendError(res, status, message) {
   sendJson(res, { error: message, status }, status)
 }
 
+const gzipCache = new Map()
+
+function cachedGzip(key, source, maxEntries) {
+  const cached = gzipCache.get(key)
+  if (cached) {
+    gzipCache.delete(key)
+    gzipCache.set(key, cached)
+    return cached
+  }
+  const compressed = gzipSync(source)
+  gzipCache.set(key, compressed)
+  while (gzipCache.size > maxEntries) {
+    gzipCache.delete(gzipCache.keys().next().value)
+  }
+  return compressed
+}
+
+function acceptsGzip(header) {
+  if (!header) return false
+  let gzipQ = null
+  let wildcardQ = null
+  for (const part of String(header).split(',')) {
+    const [coding, ...params] = part.trim().toLowerCase().split(';')
+    const qParam = params.map((value) => value.trim()).find((value) => value.startsWith('q='))
+    const q = qParam ? Number(qParam.slice(2)) : 1
+    const weight = Number.isFinite(q) && q > 0 ? q : 0
+    if (coding.trim() === 'gzip') gzipQ = weight
+    else if (coding.trim() === '*') wildcardQ = weight
+  }
+  return (gzipQ ?? wildcardQ ?? 0) > 0
+}
+
 function etagMatches(header, etag) {
   if (!header) return false
   const target = etag.replace(/^W\//, '')
@@ -142,8 +174,8 @@ export function sendCacheableJson(req, res, data, { etagPayload = data } = {}) {
     return
   }
   let payload = body
-  if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && body.length > 1024) {
-    const compressed = gzipSync(body)
+  if (acceptsGzip(req.headers['accept-encoding']) && body.length > 1024) {
+    const compressed = cachedGzip(`api:${etag}`, body, 32)
     if (compressed.length < body.length) {
       payload = compressed
       headers['Content-Encoding'] = 'gzip'
@@ -234,7 +266,12 @@ export function mimeOf(path) {
 
 /** 把 URL 路径安全地解析到 root 下，防目录穿越 */
 export function safeJoin(root, urlPath) {
-  const decoded = decodeURIComponent(urlPath.split('?')[0])
+  let decoded
+  try {
+    decoded = decodeURIComponent(urlPath.split('?')[0])
+  } catch {
+    return null
+  }
   const target = resolve(join(root, normalize(decoded).replace(/^([/\\])+/, '')))
   const rootResolved = resolve(root)
   if (target !== rootResolved && !target.startsWith(rootResolved + sep)) return null
@@ -326,10 +363,10 @@ export function serveFile(req, res, filePath, { download = null, immutable = fal
   }
 
   // 文本资源 gzip：Range 请求和 HEAD 不压缩，图片/视频本身已压缩也不重复压。
-  const acceptsGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
-  if (status === 200 && req.method === 'GET' && compressible && acceptsGzip && stat.size > 1024) {
+  const useGzip = acceptsGzip(req.headers['accept-encoding'])
+  if (status === 200 && req.method === 'GET' && compressible && useGzip && stat.size > 1024) {
     try {
-      const compressed = gzipSync(readFileSync(filePath))
+      const compressed = cachedGzip(`${filePath}:${stat.mtimeMs}:${stat.size}`, readFileSync(filePath), 64)
       if (compressed.length < stat.size) {
         headers['Content-Encoding'] = 'gzip'
         headers['Content-Length'] = compressed.length

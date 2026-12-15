@@ -12,13 +12,20 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 
 const avatarText = computed(() => props.name.trim().slice(0, 1) || '歌')
-const subtitle = computed(() => props.profile?.title || '')
+const subtitle = computed(() => (typeof props.profile?.title === 'string' ? props.profile.title : ''))
 const blocks = computed<ProfileBlock[]>(() =>
-  Array.isArray(props.profile?.blocks) ? props.profile!.blocks!.filter(Boolean) : [],
+  Array.isArray(props.profile?.blocks)
+    ? props.profile!.blocks!.filter((block) => block && typeof block === 'object')
+    : [],
 )
 const links = computed(() => {
-  const list = (props.profile?.links ?? [])
-    .map((link) => ({ label: link.label, url: safeHttpUrl(link.url) }))
+  const rawLinks = Array.isArray(props.profile?.links) ? props.profile.links : []
+  const list = rawLinks
+    .filter((link) => link && typeof link === 'object')
+    .map((link) => ({
+      label: typeof link.label === 'string' ? link.label : '',
+      url: safeHttpUrl(link.url),
+    }))
     .filter((link) => link.label.trim() && link.url)
   const liveUrl = safeHttpUrl(props.liveUrl)
   if (liveUrl && !list.some((link) => link.url === liveUrl)) {

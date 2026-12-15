@@ -179,7 +179,7 @@ export function getSettings(db) {
   const rows = db.prepare('SELECT key, value FROM settings').all()
   const out = { ...DEFAULT_SETTINGS }
   for (const row of rows) {
-    if (row.key in out) out[row.key] = row.value
+    if (Object.hasOwn(out, row.key)) out[row.key] = row.value
   }
   return out
 }
@@ -189,7 +189,7 @@ export function saveSettings(db, patch) {
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
   )
   for (const [key, value] of Object.entries(patch)) {
-    if (!(key in DEFAULT_SETTINGS)) continue
+    if (!Object.hasOwn(DEFAULT_SETTINGS, key)) continue
     stmt.run(key, value == null ? '' : String(value))
   }
   return getSettings(db)

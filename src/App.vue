@@ -147,7 +147,10 @@ function syncVideoPolicy() {
   canUseVideo.value = !reduceMotion && !slowNetwork && (wide || !hasImage)
 }
 
-const avatarUrl = computed(() => (profile.value?.avatar ?? '').trim())
+const avatarUrl = computed(() => {
+  const raw = profile.value?.avatar
+  return typeof raw === 'string' ? raw.trim() : ''
+})
 const avatarLetter = computed(() => displayName.value.trim().slice(0, 1) || '歌')
 
 /** 有没有「点歌有额外要求」的曲目：有才显示那行中性说明 */

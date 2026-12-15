@@ -182,7 +182,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (!response.ok) throw new ApiError(response.status, await readError(response))
 
   if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  try {
+    return (await response.json()) as T
+  } catch {
+    throw new ApiError(response.status, '服务器返回了无法解析的数据')
+  }
 }
 
 /** 查询参数：数组用英文逗号拼接（后端约定），空值直接不发 */
