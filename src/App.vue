@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import BreezeWallpaper from './components/BreezeWallpaper.vue'
 import FilterPanel from './components/FilterPanel.vue'
 import ProfileModal from './components/ProfileModal.vue'
 import SearchField from './components/SearchField.vue'
@@ -107,6 +108,10 @@ const videoUrl = computed(() => {
   return darkVideo || (darkImage ? '' : lightVideo)
 })
 const posterUrl = computed(() => (isLightTheme.value ? lightBgUrl.value : darkBgUrl.value))
+// 等站点设置加载完成，避免有自定义背景时额外下载整套壁纸。
+const showBreeze = computed(
+  () => status.value === 'ready' && !hasAnyBgImage.value && !videoUrl.value,
+)
 
 /**
  * 什么时候真的放视频：
@@ -243,8 +248,10 @@ onMounted(() => {
 
 <template>
   <div class="stage" :class="{ 'is-compact': compact }">
+    <BreezeWallpaper v-if="showBreeze" />
     <!-- 深浅色各一层背景，切换主题时交叉淡入淡出，不会硬切 -->
     <div
+      v-else
       class="stage-bg is-dark-layer"
       :class="{ 'is-plain': !darkBgStyle.backgroundImage, 'is-shared': !hasSeparateLightBg }"
       :style="darkBgStyle"
@@ -271,15 +278,9 @@ onMounted(() => {
       data-testid="stage-video"
       @error="videoFailed = true"
     />
-    <!--
-      没有背景图时的兜底：拿头像做一层模糊底图，别让左侧是块死黑。
-      规则：
-      · 有背景图 → 不渲染（背景图本身就是底）
-      · 正在用视频 → 也不渲染（否则这层会盖在视频上：它 brightness 偏高，
-        浅色主题下会把整屏洗白，还会在画面上糊一团深色污渍）
-    -->
+    <!-- 只配置了视频且无法播放时，用模糊头像兜底。 -->
     <div
-      v-if="!hasAnyBgImage && avatarUrl && !showVideoBg"
+      v-if="!showBreeze && !hasAnyBgImage && avatarUrl && !showVideoBg"
       class="stage-blur"
       :style="{ backgroundImage: `url('${avatarUrl}')` }"
     />
