@@ -6,7 +6,8 @@
  * 会在临时目录起一个独立实例（自己的 DATA_DIR / STATIC_DIR / 端口），
  * 跑完自动清理，不影响 server/data 里的真实数据。
  */
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { join, resolve } from 'node:path'
@@ -45,7 +46,7 @@ function check(label, ok, extra = '') {
 let cookie = ''
 
 async function api(method, path, { body, headers = {}, raw = false } = {}) {
-  const init = { method, headers: { ...headers } }
+  const init = { method, headers: { origin: BASE, ...headers } }
   if (cookie) init.headers.cookie = cookie
   if (body !== undefined) {
     if (typeof body === 'string') {
@@ -115,28 +116,41 @@ async function waitForServer() {
   return false
 }
 
-const server = spawn(process.execPath, [join(ROOT, 'server', 'index.mjs')], {
-  env: {
-    ...process.env,
-    PORT: String(PORT),
-    HOST: '127.0.0.1',
-    DATA_DIR: dataDir,
-    STATIC_DIR: staticDir,
-    ADMIN_USER,
-    ADMIN_PASSWORD: PASSWORD,
-    LOG_LEVEL: 'silent',
-    BACKUP_KEEP: '10',
-    TRUST_PROXY: '1',
-  },
-  stdio: ['ignore', 'pipe', 'pipe'],
-})
-
 let serverLog = ''
-server.stdout.on('data', (chunk) => (serverLog += chunk.toString()))
-server.stderr.on('data', (chunk) => (serverLog += chunk.toString()))
+function startServer(directory = dataDir) {
+  const server = spawn(process.execPath, [join(ROOT, 'server', 'index.mjs')], {
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      HOST: '127.0.0.1',
+      DATA_DIR: directory,
+      STATIC_DIR: staticDir,
+      ADMIN_USER,
+      ADMIN_PASSWORD: PASSWORD,
+      ADMIN_PASSWORD_HASH: '',
+      COOKIE_SECURE: '0',
+      LOG_LEVEL: 'silent',
+      BACKUP_KEEP: '10',
+      TRUST_PROXY: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
 
-function cleanup() {
+  server.stdout.on('data', (chunk) => (serverLog += chunk.toString()))
+  server.stderr.on('data', (chunk) => (serverLog += chunk.toString()))
+  return server
+}
+
+let server = startServer()
+async function stopServer() {
+  if (server.exitCode !== null || server.signalCode !== null) return
+  const stopped = once(server, 'exit')
   server.kill()
+  await stopped
+}
+
+async function cleanup() {
+  await stopServer()
   try {
     rmSync(workDir, { recursive: true, force: true })
   } catch {
@@ -228,10 +242,109 @@ try {
   const login = await api('POST', '/api/auth/login', {
     body: { username: ADMIN_USER, password: PASSWORD },
   })
-  check('登录成功并下发 cookie', login.status === 200 && cookie.includes('songlist_session'), cookie)
+  check('登录成功并下发 cookie', login.status === 200 && cookie.includes('songlist_session'))
 
   const session1 = await api('GET', '/api/auth/session')
   check('session 变为已登录', session1.json?.authed === true, session1.json?.user?.username)
+
+  const restricted = await api('GET', '/api/admin/songs')
+  check('初始密码只能用于进入改密流程', restricted.status === 403)
+
+  /* ---------------- 密码安全 ---------------- */
+  console.log('\n【密码安全】')
+  const sessionInfo = await api('GET', '/api/auth/session')
+  check('session 标明还在用初始密码', sessionInfo.json?.passwordIsInitial === true)
+
+  const dbFiles = ['songlist.db', 'songlist.db-wal']
+    .map((name) => join(dataDir, name))
+    .filter((file) => existsSync(file))
+  const dbBytes = Buffer.concat(dbFiles.map((file) => readFileSync(file)))
+  check('数据库文件里搜不到明文密码', !dbBytes.includes(Buffer.from(PASSWORD)), `${dbFiles.length} 个文件`)
+
+  const wrongCurrent = await api('POST', '/api/admin/password', {
+    body: { currentPassword: 'definitely-wrong', newPassword: 'brand-new-password-1' },
+  })
+  check('改密码时会校验当前密码', wrongCurrent.status === 401, wrongCurrent.json?.error)
+
+  const weakNext = await api('POST', '/api/admin/password', {
+    body: { currentPassword: PASSWORD, newPassword: '12345678' },
+  })
+  check('弱密码被拒绝', weakNext.status === 400, weakNext.json?.error)
+
+  const newPassword = 'song-list-2026-ok'
+  const changed = await api('POST', '/api/admin/password', {
+    body: { currentPassword: PASSWORD, newPassword },
+  })
+  check('改密码成功', changed.json?.ok === true, changed.json?.message)
+
+  // 在「还登录着」的状态下验证：不再标记为初始密码
+  // （之前这条放在 logout 之后，服务端返回 null，断言必然失败）
+  const sessionAfterChange = await api('GET', '/api/auth/session')
+  check(
+    '改过密码后不再提示初始密码',
+    sessionAfterChange.json?.authed === true && sessionAfterChange.json?.passwordIsInitial === false,
+    JSON.stringify({ authed: sessionAfterChange.json?.authed, initial: sessionAfterChange.json?.passwordIsInitial }),
+  )
+
+  await api('POST', '/api/auth/logout')
+  const oldLogin = await api('POST', '/api/auth/login', {
+    body: { username: ADMIN_USER, password: PASSWORD },
+  })
+  check('旧密码立刻失效', oldLogin.status === 401)
+
+  const newLogin = await api('POST', '/api/auth/login', {
+    body: { username: ADMIN_USER, password: newPassword },
+  })
+  check('新密码可以登录', newLogin.status === 200)
+
+  // 用新密码登录后，session 里也不该再标记初始密码
+  const sessionAfterRelogin = await api('GET', '/api/auth/session')
+  check(
+    '重新登录后仍不提示初始密码',
+    sessionAfterRelogin.json?.passwordIsInitial === false,
+    String(sessionAfterRelogin.json?.passwordIsInitial),
+  )
+
+  const dbBytesAfter = Buffer.concat(
+    dbFiles.filter((file) => existsSync(file)).map((file) => readFileSync(file)),
+  )
+  check(
+    '新密码同样没有明文落盘',
+    !dbBytesAfter.includes(Buffer.from(newPassword)) && !dbBytesAfter.includes(Buffer.from(PASSWORD)),
+  )
+
+  // 直接开一个只读连接，看 users 表里到底存了什么
+  const inspect = new DatabaseSync(join(dataDir, 'songlist.db'))
+  const userRow = inspect.prepare('SELECT username, password_hash FROM users').get()
+  inspect.close()
+  check(
+    'users 表里存的是 scrypt 哈希',
+    typeof userRow?.password_hash === 'string' &&
+      userRow.password_hash.startsWith('scrypt$') &&
+      userRow.password_hash.length > 80,
+    `${String(userRow?.password_hash).slice(0, 26)}…（${String(userRow?.password_hash).length} 字符）`,
+  )
+  check(
+    '哈希串里不含任何明文片段',
+    !String(userRow?.password_hash).includes(PASSWORD) &&
+      !String(userRow?.password_hash).includes(newPassword),
+  )
+
+  const missingOrigin = await fetch(`${BASE}/api/auth/logout`, { method: 'POST', headers: { cookie } })
+  const wrongOrigin = await api('POST', '/api/admin/songs/clear', {
+    body: { confirm: 'clear' }, headers: { origin: 'https://other.example' },
+  })
+  const noConfirmation = await api('POST', '/api/admin/songs/clear')
+  check('写操作验证请求来源', missingOrigin.status === 403 && wrongOrigin.status === 403)
+  check('清空曲库需要明确确认', noConfirmation.status === 400)
+
+  const plainText = await api('POST', '/api/auth/login', { body: '{}' })
+  check('非 JSON 请求体拒绝处理', plainText.status === 415)
+  const proxyLogin = await rawRequest(
+    'POST /api/auth/login/ HTTP/1.1\r\nHost: Example.com:443\r\nOrigin: https://example.com\r\n' +
+    'X-Forwarded-Proto: https\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}',
+  )
+  check('HTTPS 代理的默认端口与来源匹配', proxyLogin.startsWith('HTTP/1.1 400') && proxyLogin.includes('请输入用户名和密码'))
 
   const malformedRoute = await api('GET', '/api/admin/songs/%')
   check('畸形路由参数返回 400', malformedRoute.status === 400, malformedRoute.json?.error)
@@ -570,8 +683,12 @@ try {
   check('导出完整 JSON 快照', JSON.parse(exportJson.text).songs.length > 0)
 
   await sleep(200)
-  const staticList = join(staticDir, 'list.txt')
-  const staticProfile = join(staticDir, 'profile.json')
+  const staticList = join(dataDir, 'exports', 'list.txt')
+  const staticProfile = join(dataDir, 'exports', 'profile.json')
+  const fallback = await api('GET', '/list.txt')
+  check('前台仍可读取最新静态导出', fallback.text === exportTxt.text && !existsSync(join(staticDir, 'list.txt')))
+  const refreshed = await api('GET', '/api/songs', { headers: { 'if-none-match': songsEtag } })
+  check('写入后刷新歌单缓存', refreshed.status === 200 && refreshed.json?.meta.streamerName === '测试主播')
   check('数据库写入后同步再生了静态 list.txt', existsSync(staticList) && readFileSync(staticList, 'utf8').startsWith('测试主播'))
   check('静态 profile.json 也同步了', existsSync(staticProfile) && JSON.parse(readFileSync(staticProfile, 'utf8')).title === '副标题')
 
@@ -593,6 +710,32 @@ try {
 
   const manual = await api('POST', '/api/admin/backups', { body: { reason: 'manual' } })
   check('手动备份成功', manual.json?.backup?.id > 0, manual.json?.backup?.file)
+
+  const archive = join(workDir, 'backup.tar.gz')
+  const restored = join(workDir, 'restored')
+  mkdirSync(restored)
+  execFileSync(process.execPath, [join(ROOT, 'scripts', 'backup-data.mjs'), dataDir, archive])
+  execFileSync('tar', ['-xzf', archive, '-C', restored])
+  const snapshotDir = join(restored, 'data')
+  const snapshot = new DatabaseSync(join(snapshotDir, 'songlist.db'), { readOnly: true })
+  try {
+    const total = (await api('GET', '/api/songs')).json.total
+    check('在线快照完整且歌曲数一致', snapshot.prepare('PRAGMA integrity_check').get().integrity_check === 'ok' &&
+      snapshot.prepare('SELECT count(*) AS n FROM songs').get().n === total && total > 0)
+    check('快照保留站点设置', snapshot.prepare("SELECT value FROM settings WHERE key = 'streamerName'").get()?.value === '测试主播')
+    check('快照不保留会话，在线会话仍可用', !snapshot.prepare('SELECT 1 FROM sessions').get() &&
+      (await api('GET', '/api/auth/session')).json.authed)
+    check('快照包含历史备份', existsSync(join(snapshotDir, 'backups', manual.json.backup.file)))
+    check('快照图片与原文件一致', readFileSync(join(snapshotDir, upload.json.url)).equals(readFileSync(join(dataDir, upload.json.url))))
+  } finally {
+    snapshot.close()
+  }
+
+  const restoreWithoutConfirm = await api('POST', `/api/admin/backups/${manual.json.backup.id}/restore`)
+  const replaceWithoutConfirm = await api('POST', '/api/admin/songs/bulk', {
+    body: { mode: 'replace', items: [{ title: '待确认' }] },
+  })
+  check('恢复和覆盖导入需要明确确认', restoreWithoutConfirm.status === 400 && replaceWithoutConfirm.status === 400)
 
   const slashBackup = await api('POST', '/api/admin/backups', { body: { reason: 'evil/name' } })
   const slashDownload = slashBackup.json?.backup?.id
@@ -627,7 +770,7 @@ try {
   const totalAfterDelete = (await api('GET', '/api/admin/songs?pageSize=1')).json.total
   check('批量删除确实减少了数据', totalAfterDelete === totalBefore - 20, `${totalBefore} -> ${totalAfterDelete}`)
 
-  const restore = await api('POST', `/api/admin/backups/${manual.json.backup.id}/restore`)
+  const restore = await api('POST', `/api/admin/backups/${manual.json.backup.id}/restore`, { body: { confirm: 'restore' } })
   const totalAfterRestore = (await api('GET', '/api/admin/songs?pageSize=1')).json.total
   check('回滚把数据救回来了', restore.json?.ok === true && totalAfterRestore === totalBefore, `${totalAfterDelete} -> ${totalAfterRestore}`)
 
@@ -659,7 +802,7 @@ try {
   corruptDb.close()
   const beforeCorruptRestore = await api('GET', '/api/admin/songs?pageSize=1')
   const backupsBeforeCorruptRestore = await api('GET', '/api/admin/backups')
-  const corruptRestore = await api('POST', `/api/admin/backups/${corruptId}/restore`)
+  const corruptRestore = await api('POST', `/api/admin/backups/${corruptId}/restore`, { body: { confirm: 'restore' } })
   const afterCorruptRestore = await api('GET', '/api/admin/songs?pageSize=1')
   const backupsAfterCorruptRestore = await api('GET', '/api/admin/backups')
   check(
@@ -669,86 +812,6 @@ try {
       afterCorruptRestore.json?.total === beforeCorruptRestore.json?.total &&
       backupsAfterCorruptRestore.json?.backups?.length === backupsBeforeCorruptRestore.json?.backups?.length,
     corruptRestore.json?.error,
-  )
-
-  /* ---------------- 密码安全 ---------------- */
-  console.log('\n【密码安全】')
-  const sessionInfo = await api('GET', '/api/auth/session')
-  check('session 标明还在用初始密码', sessionInfo.json?.passwordIsInitial === true)
-
-  const dbFiles = ['songlist.db', 'songlist.db-wal']
-    .map((name) => join(dataDir, name))
-    .filter((file) => existsSync(file))
-  const dbBytes = Buffer.concat(dbFiles.map((file) => readFileSync(file)))
-  check('数据库文件里搜不到明文密码', !dbBytes.includes(Buffer.from(PASSWORD)), `${dbFiles.length} 个文件`)
-
-  const wrongCurrent = await api('POST', '/api/admin/password', {
-    body: { currentPassword: 'definitely-wrong', newPassword: 'brand-new-password-1' },
-  })
-  check('改密码时会校验当前密码', wrongCurrent.status === 401, wrongCurrent.json?.error)
-
-  const weakNext = await api('POST', '/api/admin/password', {
-    body: { currentPassword: PASSWORD, newPassword: '12345678' },
-  })
-  check('弱密码被拒绝', weakNext.status === 400, weakNext.json?.error)
-
-  const newPassword = 'song-list-2026-ok'
-  const changed = await api('POST', '/api/admin/password', {
-    body: { currentPassword: PASSWORD, newPassword },
-  })
-  check('改密码成功', changed.json?.ok === true, changed.json?.message)
-
-  // 在「还登录着」的状态下验证：不再标记为初始密码
-  // （之前这条放在 logout 之后，服务端返回 null，断言必然失败）
-  const sessionAfterChange = await api('GET', '/api/auth/session')
-  check(
-    '改过密码后不再提示初始密码',
-    sessionAfterChange.json?.authed === true && sessionAfterChange.json?.passwordIsInitial === false,
-    JSON.stringify({ authed: sessionAfterChange.json?.authed, initial: sessionAfterChange.json?.passwordIsInitial }),
-  )
-
-  await api('POST', '/api/auth/logout')
-  const oldLogin = await api('POST', '/api/auth/login', {
-    body: { username: ADMIN_USER, password: PASSWORD },
-  })
-  check('旧密码立刻失效', oldLogin.status === 401)
-
-  const newLogin = await api('POST', '/api/auth/login', {
-    body: { username: ADMIN_USER, password: newPassword },
-  })
-  check('新密码可以登录', newLogin.status === 200)
-
-  // 用新密码登录后，session 里也不该再标记初始密码
-  const sessionAfterRelogin = await api('GET', '/api/auth/session')
-  check(
-    '重新登录后仍不提示初始密码',
-    sessionAfterRelogin.json?.passwordIsInitial === false,
-    String(sessionAfterRelogin.json?.passwordIsInitial),
-  )
-
-  const dbBytesAfter = Buffer.concat(
-    dbFiles.filter((file) => existsSync(file)).map((file) => readFileSync(file)),
-  )
-  check(
-    '新密码同样没有明文落盘',
-    !dbBytesAfter.includes(Buffer.from(newPassword)) && !dbBytesAfter.includes(Buffer.from(PASSWORD)),
-  )
-
-  // 直接开一个只读连接，看 users 表里到底存了什么
-  const inspect = new DatabaseSync(join(dataDir, 'songlist.db'))
-  const userRow = inspect.prepare('SELECT username, password_hash FROM users').get()
-  inspect.close()
-  check(
-    'users 表里存的是 scrypt 哈希',
-    typeof userRow?.password_hash === 'string' &&
-      userRow.password_hash.startsWith('scrypt$') &&
-      userRow.password_hash.length > 80,
-    `${String(userRow?.password_hash).slice(0, 26)}…（${String(userRow?.password_hash).length} 字符）`,
-  )
-  check(
-    '哈希串里不含任何明文片段',
-    !String(userRow?.password_hash).includes(PASSWORD) &&
-      !String(userRow?.password_hash).includes(newPassword),
   )
 
   /* ---------------- 覆盖导入（回归：不能把歌单删空） ---------------- */
@@ -767,7 +830,7 @@ try {
   }))
   const dumpWithNote = dumpItems.filter((song) => song.note).length
   const replaceSame = await api('POST', '/api/admin/songs/bulk', {
-    body: { mode: 'replace', items: dumpItems },
+    body: { mode: 'replace', confirm: 'replace', items: dumpItems },
   })
   const afterReplace = (await api('GET', '/api/admin/songs?pageSize=1')).json.total
   check(
@@ -787,7 +850,7 @@ try {
   const beforeBad = (await api('GET', '/api/admin/songs?pageSize=1')).json.total
   const badReplace = await api('POST', '/api/admin/songs/bulk', {
     body: {
-      mode: 'replace',
+      mode: 'replace', confirm: 'replace',
       items: [
         { title: '重复行', singer: 'X', language: '中文', genre: '流行' },
         { title: '重复行', singer: 'X', language: '中文', genre: '流行' },
@@ -804,7 +867,7 @@ try {
   /* ---------------- 清空曲库（换歌单用） ---------------- */
   console.log('\n【清空曲库】')
   const beforeClear = (await api('GET', '/api/admin/songs?pageSize=1')).json.total
-  const cleared = await api('POST', '/api/admin/songs/clear')
+  const cleared = await api('POST', '/api/admin/songs/clear', { body: { confirm: 'clear' } })
   const afterClear = (await api('GET', '/api/admin/songs?pageSize=1')).json.total
   check(
     '清空曲库可用且会先备份',
@@ -847,13 +910,52 @@ try {
   const logout = await api('POST', '/api/auth/logout')
   const afterLogout = await api('GET', '/api/admin/songs')
   check('登出后管理接口重新被拦截', logout.json?.ok === true && afterLogout.status === 401)
+  await stopServer()
+  server = startServer()
+  if (!(await waitForServer())) throw new Error('空库重启失败')
+  check('清空后重启仍为空库', (await api('GET', '/api/songs')).json.total === 0)
+  check('清空后重启保留主播资料', (await api('GET', '/api/profile')).json.title === '副标题')
+
+  await stopServer()
+  const legacy = new DatabaseSync(join(dataDir, 'songlist.db'))
+  legacy.exec("DELETE FROM meta WHERE key = 'seed_status'")
+  legacy.close()
+  server = startServer()
+  if (!(await waitForServer())) throw new Error('旧库升级失败')
+  const upgraded = await api('GET', '/api/songs')
+  check('升级旧版空库保留空歌单与设置', upgraded.json.total === 0 && upgraded.json.meta.streamerName === '测试主播')
+
+  await stopServer()
+  server = startServer(snapshotDir)
+  if (!(await waitForServer())) throw new Error('从完整快照启动失败')
+  const fromArchive = await api('GET', '/api/songs')
+  const recoveredImage = await fetch(`${BASE}${upload.json.url}`)
+  check('解压后的完整快照可启动并提供歌单和图片', fromArchive.json.total > 0 && recoveredImage.ok)
+  const cli = join(ROOT, 'scripts', 'reset-data.mjs')
+  const invalidList = join(workDir, 'empty.txt')
+  writeFileSync(invalidList, '')
+  const runImport = (file) => execFileSync(process.execPath, [
+    cli, '--data-dir', snapshotDir, '--import', file, '--replace', '--yes',
+  ], { stdio: 'pipe' })
+  let refused = false
+  try {
+    runImport(invalidList)
+  } catch (error) {
+    refused = error.status === 1
+  }
+  check('命令行覆盖导入空文件会保留原歌单', refused &&
+    (await api('GET', '/api/songs')).json.total === fromArchive.json.total)
+  runImport(join(ROOT, 'public', 'list.txt'))
+  const imported = await api('GET', '/api/songs')
+  check('命令行覆盖导入后公开缓存同步更新', imported.json.total === SEED_TOTAL &&
+    imported.json.meta.streamerName === SEED_STREAMER)
 } catch (error) {
   failed++
   failures.push('未捕获异常')
   console.error('\n测试过程中抛错:', error)
   if (serverLog) console.error('--- 服务端日志 ---\n' + serverLog)
 } finally {
-  cleanup()
+  await cleanup()
 }
 
 console.log(`\n${passed}/${passed + failed} 项通过`)

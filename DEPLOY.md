@@ -28,80 +28,30 @@ node -v        # 期望 v24.x 或 v22.5+
 which node     # 记下路径，systemd 里要用，例如 /usr/bin/node
 ```
 
-如果没装或版本太低：1Panel 里「应用商店 → 运行环境」可以装 Node.js；或者用 nvm：
-
-```bash
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
-source ~/.nvm/nvm.sh && nvm install 24 && nvm alias default 24
-```
+一键部署需要 `rsync`、`runuser`（util-linux）、pnpm 或 Corepack，在线备份还需要 `tar`。推荐在系统路径安装 Node 24，确保构建账号和服务账号均可执行。使用自定义路径可在部署时指定 `NODE_BIN=/完整路径/node`。
 
 ---
 
 ## 1. 上传代码并构建
 
-### 方式 A：用一键脚本（推荐，幂等，可反复用来升级）
-
-把整个项目目录传到服务器（比如 `/root/songlist`），然后：
+将完整源码上传到独立目录，例如 `/root/songlist`。安装脚本会同步并清理应用目录中旧版本的文件，请将自定义配置和数据放在该目录之外。
 
 ```bash
 sudo bash /root/songlist/deploy/install.sh /root/songlist
 ```
 
-脚本会：建 `songlist` 系统用户 → 同步代码到 `/opt/songlist/app` → 装依赖 → 构建前端 →
-生成 `/opt/songlist/app.env`（权限 600）→ 装并启动 systemd 服务。
+脚本用 `songlist-build` 在临时目录按锁文件安装、构建，成功后将代码和产物同步到 `/opt/songlist/app`，归 root 所有。服务使用 `songlist` 账号，只在 `/opt/songlist/data` 下写入运行数据。配置存放在 `/opt/songlist/app.env`，由 root 管理，权限 600。安装脚本会保留已有配置并按其中的 `DATA_DIR` 设置写入权限。
 
-跑完看日志拿初始密码：
+## 2. 首次登录和服务检查
 
-```bash
-journalctl -u songlist -n 40 --no-pager
-```
-
-### 方式 B：手工一步步来
+新站启动后设置管理员密码。自定义 `ADMIN_USER` 时需给脚本附加 `--user 用户名`。
 
 ```bash
-# 1) 建用户和目录
-sudo useradd --system --home-dir /opt/songlist --shell /usr/sbin/nologin songlist || true
-sudo mkdir -p /opt/songlist/app /opt/songlist/data
-
-# 2) 同步代码（排除本地依赖与数据）
-sudo rsync -a --delete \
-  --exclude node_modules --exclude dist --exclude server/data --exclude .git \
-  /root/songlist/ /opt/songlist/app/
-
-# 3) 装依赖 + 构建（用生产依赖装完再构建，构建需要 devDependencies，所以这步别加 --prod）
-cd /opt/songlist/app
-sudo -u songlist pnpm install --frozen-lockfile
-sudo -u songlist pnpm build
-
-# 4) 配置文件
-sudo cp deploy/env.example /opt/songlist/app.env
-sudo nano /opt/songlist/app.env        # 至少确认 DATA_DIR / STATIC_DIR / COOKIE_SECURE
-sudo chmod 600 /opt/songlist/app.env
-sudo chown -R songlist:songlist /opt/songlist
-```
-
-构建产物应该包含 `dist/index.html`（前台）和 `dist/admin.html`（后台），确认一下：
-
-```bash
-ls -l /opt/songlist/app/dist
-```
-
----
-
-## 2. 配置并启动服务
-
-```bash
-# 把 unit 里的路径替换成本机实际值
-sudo sed -e "s#^WorkingDirectory=.*#WorkingDirectory=/root/songlist/app#" \
-         -e "s#^EnvironmentFile=.*#EnvironmentFile=/root/songlist/app.env#" \
-         -e "s#^ExecStart=.*#ExecStart=$(/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node) server/index.mjs#" \
-         -e "s#^ReadWritePaths=.*#ReadWritePaths=/root/songlist/data#" \
-         /root/songlist/app/deploy/songlist.service | sudo tee /etc/systemd/system/songlist.service
-
-sudo systemctl daemon-reload
-sudo systemctl enable --now songlist
 sudo systemctl status songlist --no-pager
+sudo -u songlist node /opt/songlist/app/scripts/reset-password.mjs --data-dir /opt/songlist/data
 ```
+
+通过环境变量设置的初始密码只能用于登录和修改密码。已有账号升级时可沿用原密码。首次建库自动读取示例数据，主动清空后重启会保留空库。
 
 本机自测（还没配 Nginx 时）：
 
@@ -132,13 +82,15 @@ curl -s http://127.0.0.1:5181/api/health
 client_max_body_size 12m;          # 上传图片走 base64，要给够
 location / {
     proxy_pass http://127.0.0.1:5181;
-    proxy_set_header Host              $host;
+    proxy_set_header Host              $http_host;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_read_timeout 120s;       # 批量导入几千行时别让网关先超时
 }
 ```
+
+后台写请求要求 `Origin` 与站点同源。启用 `TRUST_PROXY=1` 时，应由可信代理覆盖转发头，并保留访客请求的 Host 和端口。静态由 Nginx 托管时，`/list.txt` 和 `/profile.json` 也需要转发到 Node，它们来自 `DATA_DIR/exports`。
 
 完整示例见 `deploy/nginx-site.conf`（包含"整站反代"和"静态交给 Nginx"两种方案）。
 
@@ -162,9 +114,11 @@ location / {
 ```bash
 cd /opt/songlist/app
 # 容器里以 uid 1000 的 node 用户运行，数据目录要是它能写的
-mkdir -p data && sudo chown -R 1000:1000 data
+sudo install -d -o 1000 -g 1000 -m 700 data
 docker compose up -d --build
-docker compose logs -f          # 第一次会打印随机管理员密码
+docker compose ps
+# 新站服务就绪后设置密码
+docker compose exec songlist node scripts/reset-password.mjs
 ```
 
 数据落在宿主机的 `./data`（compose 里做了卷映射）。
@@ -179,15 +133,15 @@ docker compose logs -f          # 第一次会打印随机管理员密码
 
 ## 5. 日常运维
 
-### 备份（只需要管一个目录）
+### 在线备份
 
 ```bash
-# 手动打一份（数据库 + 备份文件 + 上传图片）
-sudo tar czf /root/songlist-$(date +%F).tar.gz -C /opt/songlist data
-
-# 定时任务（1Panel 的「计划任务」里加，或 crontab）
-0 4 * * * tar czf /root/backup/songlist-$(date +\%F).tar.gz -C /opt/songlist data
+sudo node /opt/songlist/app/scripts/backup-data.mjs /opt/songlist/data "/root/backup/songlist-$(date +%F).tar.gz"
 ```
+
+定时任务可用同一命令，按实际安装路径填写 Node 的绝对路径。Docker 可在宿主机项目目录用 Node 24 执行 `sudo node scripts/backup-data.mjs ./data /root/backup/songlist.tar.gz`。
+
+脚本生成独立 SQLite 快照，清除快照里的会话，校验后将数据库、历史备份和上传文件打包。归档包含账号哈希，应限制访问并另存异地。单独保存 `app.env`。恢复时先解压到独立目录，再停服并整体替换数据目录，按 [恢复步骤](docs/DEPLOY-FRESH.md#b2-恢复) 检查属主、启动服务并重新登录。
 
 另外后台自带三层保护，别关掉：
 
@@ -198,18 +152,11 @@ sudo tar czf /root/songlist-$(date +%F).tar.gz -C /opt/songlist data
 ### 升级
 
 ```bash
-# 代码有更新时（方式 A 重跑一次脚本最省事）
+# 先生成备份，更新源码后重新执行安装脚本
 sudo bash /root/songlist/deploy/install.sh /root/songlist
-
-# 手工方式
-sudo rsync -a --delete --exclude node_modules --exclude dist --exclude server/data --exclude .git \
-  /root/songlist/ /opt/songlist/app/
-cd /opt/songlist/app && sudo -u songlist pnpm install --frozen-lockfile && sudo -u songlist pnpm build
-sudo systemctl restart songlist
 ```
 
-> `data/` 目录**不要**被 rsync --delete 波及：脚本和上面的命令都显式排除了 `server/data`，
-> 而生产数据实际在 `/opt/songlist/data`（由 `DATA_DIR` 指定），与代码目录分离。
+使用自定义账号或路径时，传入对应的 `RUN_USER`、`NODE_BIN` 等参数。更新前后端后刷新后台页面，核对代理配置和登录功能。
 
 ### 改密码 / 忘记密码
 
@@ -232,7 +179,7 @@ sudo -u songlist node scripts/reset-password.mjs --data-dir /opt/songlist/data -
 cd /opt/songlist/app
 sudo -u songlist node scripts/reset-data.mjs --data-dir /opt/songlist/data --status
 sudo -u songlist node scripts/reset-data.mjs --data-dir /opt/songlist/data \
-  --import /root/我的歌单.txt --replace --yes --streamer "主播名" --live "https://live.bilibili.com/xxx"
+  --import /opt/songlist/data/我的歌单.txt --replace --yes --streamer "主播名" --live "https://live.bilibili.com/xxx"
 ```
 
 ---
@@ -244,7 +191,7 @@ sudo -u songlist node scripts/reset-data.mjs --data-dir /opt/songlist/data \
 - [ ] `HOST=127.0.0.1`，5181 端口没有暴露到公网（1Panel 安全组 / 防火墙只放 80、443）
 - [ ] 全站 HTTPS 且 `COOKIE_SECURE=1`
 - [ ] `/admin` 已在 Nginx 加了 `X-Robots-Tag: noindex`（`deploy/nginx-site.conf` 里有）
-- [ ] `app.env` 权限 600，属主 songlist
+- [ ] `app.env` 权限 600，属主 root
 - [ ] 后台「备份与导出」能正常下载备份（说明备份目录可写）
 - [ ] 已配置至少每日一次的外部备份（tar 到别的机器/对象存储）
 
@@ -285,6 +232,7 @@ journalctl -u songlist -n 200 --no-pager
 ├── app.env                环境变量（600）
 └── data/                   ★ 唯一需要备份的目录
     ├── songlist.db         SQLite（歌曲、设置、资料、会话、审计）
+    ├── exports/            list.txt 和 profile.json 的运行期副本
     ├── backups/            自动与手动备份（JSON，可下载/回滚）
     └── uploads/            头像、封面等上传的图片
 ```

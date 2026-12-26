@@ -29,7 +29,7 @@ COPY server ./server
 COPY public ./public
 COPY scripts ./scripts
 
-RUN mkdir -p /data && chown -R node:node /data /app
+RUN mkdir -p /data && chown node:node /data && chmod 700 /data
 USER node
 
 VOLUME ["/data"]

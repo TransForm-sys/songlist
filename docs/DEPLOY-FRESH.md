@@ -50,7 +50,9 @@ sudo ufw status
 
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
-sudo apt -y install nodejs
+sudo apt -y install nodejs rsync util-linux tar
+# 确认系统提供 pnpm 或与 Node 同目录的 Corepack
+command -v pnpm || command -v corepack
 node -v      # 期望 v24.x
 npm -v
 ```
@@ -61,11 +63,11 @@ npm -v
 
 ## 3. 把代码传上去
 
-**方式 A（推荐，最省事）**：在本地把整个项目打包，用 SFTP / 1Panel 文件管理 / `scp` 传到服务器：
+**方式 A（推荐，最省事）**：在本地把已提交的项目源码打包，用 SFTP / 1Panel 文件管理 / `scp` 传到服务器：
 
 ```bash
 # 本地（Windows PowerShell）
-Compress-Archive -Path .\songlist\* -DestinationPath .\songlist.zip
+git -C .\songlist archive --format=zip -o ..\songlist.zip HEAD
 # 然后：
 scp songlist.zip ubuntu@<服务器IP>:/home/ubuntu/
 ```
@@ -93,35 +95,17 @@ cd /home/ubuntu
 sudo bash songlist/deploy/install.sh /home/ubuntu/songlist
 ```
 
-脚本会依次做：建 `songlist` 系统用户 → 同步代码到 `/opt/songlist/app` → `npm install` → 构建前端 → 生成 `/opt/songlist/app.env`（已存在则不覆盖）→ 安装并启动 systemd 服务。
-
-**如果 Node 不在标准路径**（比如用 nvm 装的），显式指定：
-
-```bash
-sudo env NODE_BIN=/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node \
-     RUN_USER=ubuntu bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
-```
-
-**构建阶段如果卡很久或整机变卡**：先 `free -h` 看内存，确认 swap 已开（第 1 步）。仍然吃紧就临时限制：
-
-```bash
-cd /opt/songlist/app && NODE_OPTIONS=--max-old-space-size=768 npm run build
-```
+脚本会用 `songlist-build` 账号在临时目录按 pnpm 锁文件构建，随后将代码同步到 `/opt/songlist/app`，生成或保留 `/opt/songlist/app.env`，并以 `songlist` 账号启动服务。自定义 Node 时使用两个账号都能执行的路径，如 `sudo env NODE_BIN=/usr/bin/node bash songlist/deploy/install.sh /home/ubuntu/songlist`。
 
 ---
 
-## 5. 拿到初始管理员密码
+## 5. 新站设置管理员密码
 
 ```bash
-sudo journalctl -u songlist -n 80 --no-pager | grep -A2 -i '管理员'
+sudo -u songlist node /opt/songlist/app/scripts/reset-password.mjs --data-dir /opt/songlist/data
 ```
 
-> 如果启动日志里没打印密码，说明 `app.env` 里配置了 `ADMIN_PASSWORD`，去 `/opt/songlist/app.env`（root 600）看。
-> 想直接重置成新密码：
-> ```bash
-> cd /opt/songlist/app
-> /usr/bin/node scripts/reset-password.mjs --data-dir /opt/songlist/data --generate
-> ```
+自定义账号时加 `--user 用户名`。如果已用环境变量指定初始密码，登录后在后台改密即可。
 
 先确认服务本身是通的：
 
@@ -145,9 +129,9 @@ server {
     location / {
         proxy_pass http://127.0.0.1:5181;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 120s;   # 批量导入几千行时别让网关先超时
         proxy_send_timeout 120s;
@@ -200,8 +184,8 @@ sudo nginx -t && sudo systemctl reload nginx
 
 浏览器打开 `https://example.com/admin`，用第 5 步的密码登录。
 
-### 8.1 立刻改密码
-**账号安全** → 改成一个强密码。
+### 8.1 账号安全
+使用初始密码登录时，先修改密码再管理歌单。
 
 ### 8.2 站点设置
 | 字段 | 值 |
@@ -235,11 +219,12 @@ sudo tee /usr/local/bin/site-backup.sh >/dev/null <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 STAMP="$(date +%F)"
-DEST=/home/ubuntu/songlist-backup
-mkdir -p "$DEST"
+umask 077
+DEST=/var/backups/songlist
+install -d -m 700 "$DEST"
 
 # 1) 歌单站数据：SQLite + 备份目录 + 上传的图片/视频
-tar czf "$DEST/songlist-data-$STAMP.tar.gz" -C /opt/songlist data
+/usr/bin/node /opt/songlist/app/scripts/backup-data.mjs /opt/songlist/data "$DEST/songlist-data-$STAMP.tar.gz"
 
 # 2) Halo 数据（没装就跳过）
 if [ -d /opt/halo ]; then
@@ -250,7 +235,7 @@ fi
 tar czf "$DEST/configs-$STAMP.tar.gz" -C / \
   etc/nginx/sites-available \
   etc/systemd/system/songlist.service \
-  opt/songlist/app.env 2>/dev/null || true
+  opt/songlist/app.env
 
 # 4) 只保留最近 14 天
 find "$DEST" -maxdepth 1 -name '*.tar.gz' -mtime +14 -delete
@@ -269,7 +254,7 @@ sudo chmod 700 /usr/local/bin/site-backup.sh
 sudo /usr/local/bin/site-backup.sh
 ```
 
-应该看到三个包：
+安装了 Halo 时会生成以下三个包：
 
 ```
 songlist-data-2026-11-08.tar.gz
@@ -281,30 +266,22 @@ configs-2026-11-08.tar.gz
 
 ```bash
 # 歌单库能不能解出来
-tar tzf /home/ubuntu/songlist-backup/songlist-data-$(date +%F).tar.gz | head -5
-# 期望：data/songlist.db、data/songlist.db-wal、data/uploads/...
+sudo tar tzf /var/backups/songlist/songlist-data-$(date +%F).tar.gz | head -5
+# 期望：data/songlist.db、data/backups/、data/uploads/...
 
 # 配置文件里有没有 nginx / systemd / app.env
-tar tzf /home/ubuntu/songlist-backup/configs-$(date +%F).tar.gz
+sudo tar tzf /var/backups/songlist/configs-$(date +%F).tar.gz
 ```
 
-### 9.2 把备份拉回本地（关键一步）
+### 9.2 异地保存
 
-服务器上的备份只防"误操作/数据库坏"，**不防整机丢失**。定期拉回本地：
-
-```powershell
-# 你电脑上（PowerShell）
-ssh-keygen -R <你的服务器IP> 2>$null
-scp ubuntu@<你的服务器IP>:/home/ubuntu/songlist-backup/*`(Get-Date -Format 'yyyy-MM-dd')`.tar.gz D:\backup\
-```
-
-建议每周日拉一次。想省事可以写个 `D:\backup\pull.ps1` 挂到任务计划程序。
+以管理员身份将 `/var/backups/songlist` 下的归档同步到受限的异地存储。若需要通过普通 SSH 账号下载，可先在服务器上把选定的文件复制至该账号的私有目录并设置仅本人可读，下载完成后清理临时副本。
 
 ### 9.3 备份内容对照表
 
 | 包 | 内容 | 什么时候用 |
 | --- | --- | --- |
-| `songlist-data-*.tar.gz` | SQLite（含 -wal/-shm）、`data/backups/`、`data/uploads/`（头像/背景图/背景视频） | 歌单丢了、换机器 |
+| `songlist-data-*.tar.gz` | 独立 SQLite 快照（已清除会话）、`data/backups/`、`data/uploads/`（头像/背景图/背景视频） | 歌单丢了、换机器 |
 | `halo-data-*.tar.gz` | Halo 的数据库和附件 | 博客内容丢了 |
 | `configs-*.tar.gz` | nginx 站点配置、systemd 服务、`app.env` | 换机器时不用重新配 |
 
@@ -342,29 +319,20 @@ bash /opt/songlist/app/deploy/check-site.sh https://example.com
 | 上传图片/视频报 413 | Nginx 的 `client_max_body_size` 太小（本文档设的 16m） |
 | 视频不显示 | `curl -sI https://域名/uploads/xxx.mp4 \| grep -i content-type` 必须是 `video/mp4` |
 | 构建时整机卡死 | 没 swap 或内存不足 → 第 1 步的 swap + `NODE_OPTIONS=--max-old-space-size=768` |
-| 服务器上 `npm run build` 报找不到 vite | `install.sh` 构建完会删掉开发依赖，先 `cd /opt/songlist/app && npm install` 再构建 |
-| 安全扫描报 Vite 漏洞 | 生产环境不跑 dev server，属版本误报；`install.sh` 已用 `npm prune --omit=dev` 把 vite 从服务器移除 |
+| 后台写操作返回 403 | 检查初始密码状态、反向代理的 Host、端口和 X-Forwarded-Proto |
 | 端口 5181 被公网访问到 | `app.env` 里 `HOST` 必须是 `127.0.0.1` |
 
 ---
 
-## 12. 以后怎么升级（建议：本地构建，服务器不构建）
+## 12. 以后怎么升级
 
-服务器只负责跑，构建在本地做，能彻底避免"构建把机器拖垮"：
+先执行完整备份，在 `/home/ubuntu/songlist` 更新完整源码，重新构建并检查服务。
 
 ```bash
-# 本地
-pnpm build                     # 生成 dist/
-# 把 dist/ 打包上传（连同改过的 server/*.mjs）
-scp -r dist ubuntu@<IP>:/home/ubuntu/songlist/
-
-# 服务器：只同步 + 重启，不跑 npm install / build
-sudo rsync -a --delete --exclude node_modules --exclude data \
-     /home/ubuntu/songlist/ /opt/songlist/app/
-sudo systemctl restart songlist
+sudo /usr/local/bin/site-backup.sh
+sudo bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
+bash /opt/songlist/app/deploy/check-site.sh https://example.com
 ```
-
-> 改了 `package.json` 依赖时才需要在服务器上 `npm install`。
 
 ---
 
@@ -377,7 +345,7 @@ sudo systemctl restart songlist
 /opt/songlist/data/         ★ SQLite + backups/ + uploads/（唯一需要备份的目录）
 /etc/systemd/system/songlist.service
 /etc/nginx/sites-available/songlist
-/home/ubuntu/songlist-backup/  每日备份（ubuntu 可读，记得同步到本地）
+/var/backups/songlist/       每日备份（root 管理，记得同步到异地）
 ```
 
 ---
@@ -470,36 +438,40 @@ sudo tar czf "/home/ubuntu/songlist-backup/halo-$(date +%F).tar.gz" -C /opt halo
 ## 附录 B：从备份恢复（演练用）
 
 > 触发场景：误删歌单、数据库损坏、换服务器。
-> 前提：手上有一份 `songlist-YYYY-MM-DD.tar.gz`（服务器 `/home/ubuntu/songlist-backup/` 或你本地 `D:\backup\`）。
+> 前提：手上有一份 `songlist-data-YYYY-MM-DD.tar.gz`（服务器 `/var/backups/songlist/` 或你本地 `D:\backup\`）。
 
 ### B1. 把备份放到服务器上
 
 ```bash
 # 如果备份在你本地，先传上去
-scp D:\backup\songlist-2026-11-08.tar.gz ubuntu@<服务器IP>:/home/ubuntu/
+scp D:\backup\songlist-data-2026-11-08.tar.gz ubuntu@<服务器IP>:/home/ubuntu/
 ```
 
 ### B2. 恢复
 
+在服务器上填写实际归档路径。以下示例使用默认目录和服务账号。先在独立目录解压并检查，确认后停服替换整个目录，保留旧数据以便回退。
+
 ```bash
-# 1) 停服务（避免恢复过程中还在写库）
-sudo systemctl stop songlist
-
-# 2) 解压到临时目录
-cd /tmp && tar xzf /home/ubuntu/songlist-2026-11-08.tar.gz
-ls /tmp/data          # 应看到 songlist.db / uploads/ / backups/
-
-# 3) 旧数据先留一份（万一是拿错备份，还能回退）
-sudo mv /opt/songlist/data "/opt/songlist/data.bak-$(date +%F-%H%M)"
-
-# 4) 放回新数据
-sudo cp -a /tmp/data /opt/songlist/data
-
-# 5) 属主必须是服务用户（install.sh 建的是 songlist 用户）
-sudo chown -R songlist:songlist /opt/songlist/data
-
-# 6) 起服务
-sudo systemctl start songlist
+(
+  set -eu
+  archive=/home/ubuntu/songlist-data-2026-11-08.tar.gz
+  stage="$(sudo mktemp -d /opt/songlist/restore.XXXXXXXX)"
+  sudo tar xzf "$archive" -C "$stage"
+  sudo test -s "$stage/data/songlist.db"
+  sudo test -d "$stage/data/uploads"
+  sudo test -d "$stage/data/backups"
+  sudo chown -R songlist:songlist "$stage/data"
+  sudo chmod 700 "$stage/data"
+  sudo systemctl stop songlist
+  sudo mv /opt/songlist/data "$stage/previous"
+  if ! sudo mv "$stage/data" /opt/songlist/data; then
+    sudo mv "$stage/previous" /opt/songlist/data
+    sudo systemctl start songlist
+    exit 1
+  fi
+  echo "原数据保留在 $stage/previous"
+  sudo systemctl start songlist
+)
 ```
 
 ### B3. 验证
@@ -521,22 +493,14 @@ curl -s http://127.0.0.1:5181/api/songs | head -c 300
 
 ### B4. 恢复后清理
 
-```bash
-# 确认没问题后，删掉临时解压目录（项目外，按需清理）
-sudo rm -rf /tmp/data
-
-# 旧数据留几天再删，别急着删
-ls -d /opt/songlist/data.bak-*
-```
+按上一步输出的路径留存旧数据，确认业务正常后再按保留策略清理。
 
 ### B5. 备份里到底有什么
 
 ```
-data/songlist.db          SQLite 主库（歌曲、设置、资料、会话、审计）
-data/songlist.db-wal      未落盘的写入（必须一起恢复，别只拷 .db）
-data/songlist.db-shm      共享内存索引（同上）
+data/songlist.db          SQLite 快照（歌曲、设置、资料、账号和审计）
 data/backups/*.json       后台「备份与导出」里的历史备份
 data/uploads/*            头像、背景图、背景视频
 ```
 
-> **重要**：恢复时 `.db`、`.db-wal`、`.db-shm` 三个要**一起**放回去。只拷 `.db` 可能丢掉最后一次写入。
+> 新脚本生成的快照已经合并已提交的数据库写入，恢复时直接使用包内文件。旧版直接打包的数据库目录需保留同一份备份中的 WAL 文件。

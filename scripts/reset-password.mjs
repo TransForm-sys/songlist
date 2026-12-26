@@ -10,6 +10,7 @@
  *   node scripts/reset-password.mjs --hash-only 'xxx'
  */
 import { createInterface } from 'node:readline'
+import { Writable } from 'node:stream'
 import { resolve } from 'node:path'
 import { openDatabase } from '../server/lib/db.mjs'
 import {
@@ -36,28 +37,19 @@ function parseArgs(argv) {
   return args
 }
 
-function ask(question, { hidden = false } = {}) {
-  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true })
-  return new Promise((resolvePromise) => {
-    if (!hidden) {
-      rl.question(question, (answer) => {
-        rl.close()
-        resolvePromise(answer)
-      })
-      return
-    }
-    // 隐藏输入：把输出流临时改掉
-    const stdout = process.stdout
-    const originalWrite = stdout.write.bind(stdout)
-    stdout.write = (chunk, ...rest) => {
-      if (String(chunk).includes('\n')) return originalWrite(chunk, ...rest)
-      return true
-    }
-    rl.question(question, (answer) => {
-      stdout.write = originalWrite
-      originalWrite('\n')
+function ask(question) {
+  process.stdout.write(question)
+  const muted = new Writable({
+    write(_chunk, _encoding, done) {
+      done()
+    },
+  })
+  const rl = createInterface({ input: process.stdin, output: muted, terminal: true })
+  return new Promise((resolveAnswer) => {
+    rl.question('', (answer) => {
       rl.close()
-      resolvePromise(answer)
+      process.stdout.write('\n')
+      resolveAnswer(answer)
     })
   })
 }
@@ -92,8 +84,8 @@ try {
   if (!password && args.generate) password = generatePassword(12)
   if (!password) {
     console.log(`即将为账号「${args.user}」设置新密码${existing ? '' : '（这个账号还不存在，会新建）'}`)
-    const first = await ask('新密码（至少 8 位，输入时不回显）: ', { hidden: true })
-    const second = await ask('再输一遍确认: ', { hidden: true })
+    const first = await ask('新密码（至少 8 位，输入时不回显）: ')
+    const second = await ask('再输一遍确认: ')
     if (first !== second) {
       console.error('两次输入不一致，已取消。')
       process.exit(1)
@@ -107,16 +99,16 @@ try {
     process.exit(1)
   }
 
-  if (existing) {
-    setPassword(db, existing.id, password)
-  } else {
-    upsertUser(db, args.user, password)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (existing) setPassword(db, existing.id, password)
+    else upsertUser(db, args.user, password)
+    db.prepare('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE username = ?)').run(args.user)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
   }
-
-  // 密码换了，顺手清掉所有旧会话
-  db.prepare('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE username = ?)').run(
-    args.user,
-  )
 
   console.log(`✓ 已更新「${args.user}」的密码（数据库里只存 scrypt 哈希）`)
   console.log('  所有旧登录会话已失效，请用新密码重新登录后台。')

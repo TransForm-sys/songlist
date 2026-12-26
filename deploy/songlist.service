@@ -24,7 +24,8 @@ RestartSec=3
 # 加固：只允许写数据目录
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
+ProtectSystem=strict
+UMask=0077
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectControlGroups=true

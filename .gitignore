@@ -1,7 +1,16 @@
 node_modules/
 dist/
 server/data/
+/data/
+/app.env
+/.env
+/.env.*
+!/.env.example
 *.log
+*.tar.gz
+*.db
+*.db-wal
+*.db-shm
 .DS_Store
 # 本地测试产物（临时实例、截图），不进版本控制
 .tmp/

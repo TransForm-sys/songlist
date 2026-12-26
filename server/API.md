@@ -3,6 +3,8 @@
 后端：`node server/index.mjs`，默认 `http://127.0.0.1:5181`。
 开发时前端 dev server（5180）会把 `/api` 与 `/uploads` 代理过去。
 
+所有写请求（含登录、退出和 DELETE）均需带同源 `Origin`，例如 `Origin: http://127.0.0.1:5181`。浏览器会自动发送，脚本需显式设置。反向代理要保留原始 Host、端口及协议。来源不匹配返回 403。有请求体时请设置 `Content-Type: application/json`，其他类型返回 415。登录和改密请求体上限 16 KiB，其余上限 12 MiB。
+
 所有响应都是 JSON（下载类接口除外）。错误统一为：
 
 ```json
@@ -59,12 +61,17 @@
 
 ### `GET /api/auth/session`
 ```json
-{ "authed": true, "user": { "username": "admin" } }
+{ "authed": true, "user": { "username": "admin" }, "passwordIsInitial": false }
 ```
 
 ### `POST /api/auth/login`
-请求 `{ "username": "admin", "password": "..." }` → `{ "ok": true, "user": { "username": "admin" } }`
-失败：`401 用户名或密码不对`；同一 IP 10 分钟内失败 8 次后返回 `429`。
+请求 `{ "username": "admin", "password": "..." }` → `{ "ok": true, "user": { "username": "admin" }, "passwordIsInitial": false }`
+失败时返回 `401 用户名或密码不对`。同一 IP 10 分钟内失败 8 次或服务已有 4 个登录校验在进行时返回 `429`。
+
+当 `passwordIsInitial` 为 true 时，其他管理接口返回 403。使用当前会话改密后即可继续。
+
+### `POST /api/admin/password`
+请求 `{ "currentPassword": "...", "newPassword": "..." }`，成功后当前会话保留，其他设备需要重新登录。
 
 ### `POST /api/auth/logout` → `{ "ok": true }`
 
@@ -130,6 +137,9 @@
 ### `POST /api/admin/songs/bulk-delete`
 `{ "ids": [1, 2, 3] }` → `{ "ok": true, "removed": 3 }`
 
+### `POST /api/admin/songs/clear`
+请求 `{ "confirm": "clear" }`，返回 `{ "ok": true, "removed": 35 }`。清空后重启仍为空库。
+
 ### `POST /api/admin/songs/bulk`（批量导入 / 对应旧后台的「批量新增」）
 ```json
 {
@@ -137,8 +147,8 @@
   "items": [ { "title": "渡口", "singer": "蔡琴", "language": "中文", "genre": "中文流行", "sc": "", "note": "", "isNew": false } ]
 }
 ```
-- `mode`: `append` 追加 / `replace` 清空后导入（会先自动留一份 `before-replace` 备份）
-- 服务端按 `歌名 + 歌手` 去重：与库里已有重复、或本次请求内部重复的都会跳过
+- `mode`: `append` 追加 / `replace` 需同时提供 `"confirm": "replace"`，清空后导入（会先自动留一份 `before-replace` 备份）
+- 服务端跳过整行重复的数据。仅歌名和歌手相同的记录会作为疑似重复提示
 - **文本解析在前端做**（可复用 `src/utils/parse.ts` 解析从 Excel 复制过来的内容），服务端只收结构化数组
 
 响应：
@@ -173,15 +183,15 @@
 { "filename": "avatar.png", "dataUrl": "data:image/png;base64,iVBORw0..." }
 ```
 → `{ "ok": true, "url": "/uploads/1760000000-ab12cd34.png", "bytes": 12345 }`
-允许 `png / jpeg / webp / gif / svg`，上限 3MB。前端用 `FileReader.readAsDataURL` 读文件即可。
+图片允许 `png / jpeg / webp / gif`，上限 3 MiB。视频允许 `mp4 / webm`，上限 8 MiB。前端用 `FileReader.readAsDataURL` 读文件即可。
 
 ### `GET /api/admin/backups`
 → `{ "backups": [ { "id": 3, "createdAt": 1760000000000, "reason": "auto", "file": "backup-...json", "bytes": 12345, "songCount": 779 } ], "keep": 60 }`
-`reason` 取值：`auto`（普通写入前的节流备份）、`manual`、`before-replace`、`before-restore`。
+`reason` 取值：`auto`（普通写入前的节流备份）、`manual`、`before-clear`、`before-replace`、`before-restore`。
 
 ### `POST /api/admin/backups` → `{ "ok": true, "backup": {...} }`（手动打一份）
 ### `POST /api/admin/backups/:id/restore`
-→ `{ "ok": true, "restored": 779, "from": {...}, "total": 779 }`（恢复前会先自动存一份 `before-restore`）
+请求 `{ "confirm": "restore" }` → `{ "ok": true, "restored": 779, "from": {...}, "total": 779 }`（恢复前会先自动存一份 `before-restore`）
 ### `DELETE /api/admin/backups/:id` → `{ "ok": true }`
 ### `GET /api/admin/backups/:id/download` → 下载该备份的 JSON 文件
 
@@ -196,7 +206,7 @@
 
 ## 行为约定（实现后台时需要知道的）
 
-1. **任何写操作都会尝试再生静态文件**：`dist/list.txt` 与 `dist/profile.json` 会跟着数据库一起更新，所以前台即使退回纯静态也是最新的。
+1. 服务启动和内容更新后会在 `DATA_DIR/exports/` 中再生 `list.txt` 和 `profile.json`，公开地址为 `/list.txt` 和 `/profile.json`。
 2. **写操作前会自动备份**（同类操作 5 分钟内只留一份，节流），破坏性操作（覆盖导入、回滚）必定单独备份。
 3. **操作会记审计日志**，最近 500 条。
 4. 管理接口的 `q` 支持拼音，是因为服务端维护了一列 `search_blob`（原名 + 全拼 + 首字母，小写去空格）。

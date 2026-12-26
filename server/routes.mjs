@@ -8,7 +8,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   createRouter,
-  sendJson,
+  prepareJson,
   sendCacheableJson,
   parseCookies,
   serializeCookie,
@@ -123,6 +123,10 @@ function attachmentHeader(filename) {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`
 }
 
+function requireConfirmation(ctx, action) {
+  if (ctx.body?.confirm !== action) throw bad(400, '请在后台确认本次操作')
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -206,8 +210,14 @@ export function createApi({ db, config }) {
     return ctx.user
   }
 
+  const dataVersion = db.prepare('PRAGMA data_version')
+  let cachedSongs
+  let cachedVersion
+  let activeLogins = 0
+
   const afterWrite = (ctx, action, detail) => {
-    writeStaticExports(db, config.staticDir, { silent: true })
+    cachedSongs = undefined
+    writeStaticExports(db, config.exportDir)
     audit(db, action, detail, ctx.ip)
   }
 
@@ -221,6 +231,11 @@ export function createApi({ db, config }) {
 
   /** 前台读这个：meta + 全部歌曲 */
   router.get('/api/songs', (ctx) => {
+    // CLI 导入使用独立连接，SQLite 的 data_version 会随外部提交改变。
+    const version = dataVersion.get().data_version
+    if (cachedSongs && cachedVersion === version) {
+      return sendCacheableJson(ctx.req, ctx.res, cachedSongs)
+    }
     const settings = getSettings(db)
     const payload = {
       meta: {
@@ -249,11 +264,13 @@ export function createApi({ db, config }) {
       total: countSongs(db),
     }
     // generatedAt 只是诊断字段，不参与 ETag，否则每次请求都会因为时间戳不同而无法 304。
-    sendCacheableJson(ctx.req, ctx.res, { ...payload, generatedAt: Date.now() }, { etagPayload: payload })
+    cachedSongs = prepareJson({ ...payload, generatedAt: Date.now() }, payload)
+    cachedVersion = version
+    sendCacheableJson(ctx.req, ctx.res, cachedSongs)
   })
 
   router.get('/api/profile', (ctx) => {
-    sendCacheableJson(ctx.req, ctx.res, getProfile(db) ?? null)
+    sendCacheableJson(ctx.req, ctx.res, prepareJson(getProfile(db) ?? null))
   })
 
   /* ------------------------------ 登录 ------------------------------ */
@@ -271,20 +288,41 @@ export function createApi({ db, config }) {
     const password = str(body.password)
     if (!username || !password) throw bad(400, '请输入用户名和密码')
 
-    const limit = checkRateLimit(`login:${ctx.ip}`)
+    const key = `login:${ctx.ip}`
+    const limit = checkRateLimit(key)
     if (!limit.allowed) {
-      throw bad(429, `尝试次数过多，请 ${Math.ceil((limit.retryAfterMs ?? 0) / 60000)} 分钟后再试`)
+      throw bad(429, `尝试次数过多，请 ${Math.ceil(limit.retryAfterMs / 60000)} 分钟后再试`)
     }
+    if (activeLogins >= 4) throw bad(429, '登录请求较多，请稍后再试')
 
+    // 校验期间先计入尝试，限制并发计算。改密时重新核对数据库中的版本。
+    recordFailure(key)
     const user = findUser(db, username)
-    if (!user || !verifyPassword(password, user.password_hash)) {
-      recordFailure(`login:${ctx.ip}`)
-      throw bad(401, '用户名或密码不对')
+    activeLogins++
+    try {
+      if (!user || !(await verifyPassword(password, user.password_hash))) {
+        throw bad(401, '用户名或密码不对')
+      }
+    } finally {
+      activeLogins--
     }
 
-    clearFailures(`login:${ctx.ip}`)
-    purgeExpiredSessions(db)
-    const session = createSession(db, user.id, { userAgent: ctx.userAgent, ip: ctx.ip })
+    // 离线工具也可能重置密码，读取最新凭据和创建会话需处于同一事务。
+    let session
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (findUser(db, username)?.password_hash !== user.password_hash) {
+        throw bad(401, '用户名或密码不对')
+      }
+      purgeExpiredSessions(db)
+      session = createSession(db, user.id, { userAgent: ctx.userAgent, ip: ctx.ip })
+      audit(db, 'login', user.username, ctx.ip)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    clearFailures(key)
     ctx.setCookie(
       serializeCookie(SESSION_COOKIE, session.id, {
         path: '/',
@@ -293,8 +331,7 @@ export function createApi({ db, config }) {
         secure: config.cookieSecure,
       }),
     )
-    audit(db, 'login', user.username, ctx.ip)
-    return { ok: true, user: { username: user.username } }
+    return { ok: true, user: { username: user.username }, passwordIsInitial: isInitialPassword(db, user.username) }
   })
 
   router.post('/api/auth/logout', (ctx) => {
@@ -329,18 +366,27 @@ export function createApi({ db, config }) {
     if (!limit.allowed) {
       throw bad(429, `尝试次数过多，请 ${Math.ceil((limit.retryAfterMs ?? 0) / 60000)} 分钟后再试`)
     }
-    if (!row || !verifyPassword(current, row.password_hash)) {
-      recordFailure(rateKey)
+    recordFailure(rateKey)
+    if (!row || !(await verifyPassword(current, row.password_hash))) {
       throw bad(401, '当前密码不对')
     }
     const strength = checkPasswordStrength(next)
     if (!strength.ok) throw bad(400, strength.message)
 
-    setPassword(db, row.id, next)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!getSessionUser(db, user.sessionId) || findUser(db, user.username)?.password_hash !== row.password_hash) {
+        throw bad(401, '登录状态已改变，请重新登录')
+      }
+      setPassword(db, row.id, next)
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(row.id, user.sessionId)
+      audit(db, 'password.change', user.username, ctx.ip)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
     clearFailures(rateKey)
-    // 其他设备上的会话立即失效
-    db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(row.id, user.sessionId)
-    audit(db, 'password.change', user.username, ctx.ip)
     return { ok: true, message: '密码已更新，其他设备需要重新登录' }
   })
 
@@ -475,6 +521,7 @@ export function createApi({ db, config }) {
    */
   router.post('/api/admin/songs/clear', async (ctx) => {
     requireUser(ctx)
+    requireConfirmation(ctx, 'clear')
     const total = countSongs(db)
     if (!total) return { ok: true, removed: 0 }
     createBackup(db, config.backupsDir, 'before-clear')
@@ -493,6 +540,7 @@ export function createApi({ db, config }) {
     const rawItems = Array.isArray(body.items) ? body.items : []
     if (!rawItems.length) throw bad(400, '没有可导入的内容')
     const mode = body.mode === 'replace' ? 'replace' : 'append'
+    if (mode === 'replace') requireConfirmation(ctx, 'replace')
 
     const items = rawItems.map(normalizeSongInput).filter((song) => song.title)
     if (!items.length) throw bad(400, '所有行都缺少歌名')
@@ -763,6 +811,7 @@ export function createApi({ db, config }) {
 
   router.post('/api/admin/backups/:id/restore', async (ctx) => {
     requireUser(ctx)
+    requireConfirmation(ctx, 'restore')
     const result = restoreBackup(db, config.backupsDir, Number(ctx.params.id))
     afterWrite(ctx, 'backup.restore', `#${ctx.params.id}`)
     return { ok: true, ...result, total: countSongs(db) }

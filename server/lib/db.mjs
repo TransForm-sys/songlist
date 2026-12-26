@@ -126,6 +126,9 @@ function migrate(db) {
   `)
 
   const current = Number(getMeta(db, 'schema_version') ?? 0)
+  if (!getMeta(db, 'seed_status')) {
+    setMeta(db, 'seed_status', current === 0 ? 'pending' : 'done')
+  }
   if (current !== SCHEMA_VERSION) {
     setMeta(db, 'schema_version', String(SCHEMA_VERSION))
   }

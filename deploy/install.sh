@@ -16,8 +16,8 @@ set -euo pipefail
 
 SRC="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 APP_DIR="${APP_DIR:-/opt/songlist/app}"
-DATA_DIR="${DATA_DIR:-/opt/songlist/data}"
 ENV_FILE="${ENV_FILE:-/opt/songlist/app.env}"
+DATA_DIR="${DATA_DIR:-}"
 SERVICE="${SERVICE:-/etc/systemd/system/songlist.service}"
 RUN_USER="${RUN_USER:-songlist}"
 
@@ -25,7 +25,18 @@ log() { printf '\033[36m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[31m错误：\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "请用 root 运行（sudo bash deploy/install.sh）"
-[[ -f "$SRC/package.json" ]] || die "在 $SRC 里找不到 package.json，把源码路径作为参数传进来"
+[[ -f "$SRC/package.json" && -f "$SRC/pnpm-lock.yaml" && -f "$SRC/deploy/songlist.service" ]] || die "请指定完整的歌单项目源码目录"
+SRC="$(realpath "$SRC")"
+ENV_FILE="$(realpath -m "$ENV_FILE")"
+if [[ -f "$ENV_FILE" ]]; then
+  saved_data="$(sed -n 's/^DATA_DIR=//p' "$ENV_FILE" | tail -n 1)"
+  saved_data="${saved_data%\"}"
+  saved_data="${saved_data#\"}"
+  [[ "$saved_data" == /* ]] || die "$ENV_FILE 中请用 DATA_DIR=/绝对路径 指定数据目录"
+  DATA_DIR="${DATA_DIR:-$saved_data}"
+  [[ "$(realpath -m "$saved_data")" == "$(realpath -m "$DATA_DIR")" ]] || die "DATA_DIR 与现有配置不符"
+fi
+DATA_DIR="${DATA_DIR:-/opt/songlist/data}"
 
 # 版本够不够：需要 >= 22.5（22.x 还得加 --experimental-sqlite），24 直接可用
 version_ok() {
@@ -36,7 +47,7 @@ version_ok() {
   [[ "$major" -gt 22 || ( "$major" -eq 22 && "$minor" -ge 5 ) ]]
 }
 
-# 找 Node：优先用 1Panel 面板里装好的运行环境（PATH 里通常没有它）
+# 找 Node：显式指定的路径优先，随后检查系统、1Panel、nvm 和 PATH。
 # 用法：NODE_BIN=/path/to/node bash deploy/install.sh  可以手动指定
 REQUESTED_NODE="${NODE_BIN:-}"
 find_node() {
@@ -47,6 +58,13 @@ find_node() {
   fi
 
   local candidate
+  # 优先使用两个普通账号都可以访问的系统安装。
+  for candidate in /usr/local/bin/node /usr/bin/node; do
+    if [[ -x "$candidate" ]] && version_ok "$("$candidate" -v)"; then
+      echo "$candidate"
+      return
+    fi
+  done
   # 候选位置，按优先级：
   #   1Panel 运行环境：/opt/1panel/runtime/node/<名称>/bin/node
   #                    或 …/<名称>/node-v24.5.0-linux-x64/bin/node（解压官方 tarball 会多一层）
@@ -93,80 +111,94 @@ find_node() {
 NODE_BIN="$(find_node)"
 [[ -n "$NODE_BIN" ]] || die "找不到 Node。要么用 1Panel 装一个 Node.js 运行环境，要么用 NODE_BIN=/path/to/node 指定"
 NODE_DIR="$(dirname "$NODE_BIN")"
-NPM_BIN="$NODE_DIR/npm"
 NODE_VERSION="$("$NODE_BIN" -v | sed 's/^v//')"
 version_ok "$NODE_VERSION" || die "Node 版本太低（当前 $NODE_VERSION）。需要 >= 22.5，推荐 24"
 log "使用 Node $NODE_VERSION（$NODE_BIN）"
 
-# 包管理器：优先 pnpm（有 lockfile），没有就用运行环境自带的 npm
-if command -v pnpm >/dev/null 2>&1; then
-  PKG="pnpm"
-elif [[ -x "$NPM_BIN" ]]; then
-  PKG="npm"
-elif command -v npm >/dev/null 2>&1; then
-  PKG="npm"
+# 构建账号只在临时目录安装锁文件指定的依赖。
+BUILD_USER="${BUILD_USER:-songlist-build}"
+[[ "$BUILD_USER" != "$RUN_USER" ]] || die "构建账号与运行账号必须分开"
+command -v rsync >/dev/null || die "请先安装 rsync"
+command -v runuser >/dev/null || die "请先安装 util-linux（runuser）"
+if [[ -x "$NODE_DIR/corepack" ]]; then
+  PM=("$NODE_DIR/corepack" pnpm)
+elif command -v pnpm >/dev/null; then
+  PM=("$(command -v pnpm)")
 else
-  die "既没有 pnpm 也没有 npm（$NODE_DIR 下也找不到）"
+  die "请先安装 pnpm 或 Corepack"
 fi
-log "包管理器：$PKG"
 
 # 1. 用户与目录
 if ! id -u "$RUN_USER" >/dev/null 2>&1; then
   log "创建系统用户 $RUN_USER"
   useradd --system --home-dir /opt/songlist --shell /usr/sbin/nologin "$RUN_USER"
 fi
+if ! id -u "$BUILD_USER" >/dev/null 2>&1; then
+  useradd --system --create-home --home-dir /var/lib/songlist-build --shell /usr/sbin/nologin "$BUILD_USER"
+fi
+[[ "$(id -u "$RUN_USER")" != 0 && "$(id -u "$BUILD_USER")" != 0 ]] || die "服务和构建必须使用普通用户"
+for account in "$RUN_USER" "$BUILD_USER"; do
+  runuser -u "$account" -- test -x "$NODE_BIN" || die "$account 无权执行 $NODE_BIN，请指定系统安装的 Node"
+done
+runuser -u "$BUILD_USER" -- test -x "${PM[0]}" || die "构建账号无权执行 ${PM[0]}"
+APP_DIR="$(realpath -m "$APP_DIR")"
+DATA_DIR="$(realpath -m "$DATA_DIR")"
+[[ "$APP_DIR" != / && "$DATA_DIR" != / ]] || die "请指定独立的应用和数据目录"
+[[ "$DATA_DIR/" != "$APP_DIR/"* && "$APP_DIR/" != "$DATA_DIR/"* ]] || die "应用和数据目录必须分开"
+[[ ! -e "$APP_DIR/data" && ! -e "$APP_DIR/server/data" ]] || die "应用目录存在运行数据，请先迁移到独立 DATA_DIR"
+[[ "$ENV_FILE" != "$APP_DIR/"* && "$ENV_FILE" != "$DATA_DIR/"* ]] || die "配置文件应独立放在应用和数据目录之外"
+[[ "$SRC/" != "$DATA_DIR/"* && "$DATA_DIR/" != "$SRC/"* ]] || die "源码和数据目录必须分开"
+if [[ -d "$DATA_DIR" && -n "$(ls -A "$DATA_DIR")" && ! -f "$DATA_DIR/songlist.db" ]]; then
+  die "数据目录已有其他内容，请指定空目录或含 songlist.db 的歌单数据目录"
+fi
+[[ "$SRC/" != "$APP_DIR/"* && "$APP_DIR/" != "$SRC/"* ]] || die "源码和部署目录必须分开"
+if [[ -d "$APP_DIR" && -n "$(ls -A "$APP_DIR")" ]]; then
+  [[ -f "$APP_DIR/server/index.mjs" && -f "$APP_DIR/package.json" ]] || die "目标目录已有其他内容，请指定独立的歌单应用目录"
+fi
+if [[ "$APP_DIR" == /opt/songlist/app ]]; then
+  install -d -o root -g root -m 755 /opt/songlist
+fi
 mkdir -p "$APP_DIR" "$DATA_DIR"
 
-# 2. 同步源码（排除 node_modules / dist / data / .git）
-log "同步源码到 $APP_DIR"
-if command -v rsync >/dev/null; then
-  rsync -a --delete \
-    --exclude node_modules --exclude dist --exclude server/data --exclude .git \
-    "$SRC"/ "$APP_DIR"/
-else
-  tar -C "$SRC" --exclude=node_modules --exclude=dist --exclude=server/data --exclude=.git -cf - . \
-    | tar -C "$APP_DIR" -xf -
-fi
+# 2. 在独立目录构建，失败时当前版本仍可运行。
+BUILD_ROOT="$(mktemp -d /var/tmp/songlist-build.XXXXXXXX)"
+trap 'rm -rf -- "$BUILD_ROOT"' EXIT
+mkdir "$BUILD_ROOT/app"
+rsync -a --exclude node_modules --exclude dist --exclude data --exclude .git \
+  --exclude .tmp --exclude .shots --exclude 'app.env' --exclude '.env*' --exclude '*.log' \
+  "$SRC"/ "$BUILD_ROOT/app/"
+chown -R "$BUILD_USER" "$BUILD_ROOT"
 
-# 3. 依赖与构建
-log "安装依赖"
-cd "$APP_DIR"
-# 让子进程也用同一个 Node（1Panel 的运行时不在 PATH 里）
-export PATH="$NODE_DIR:$PATH"
-if [[ "$PKG" == "pnpm" ]]; then
-  pnpm install --frozen-lockfile
-  log "构建前端"
-  pnpm build
-else
-  # 用 npm 时没有 pnpm-lock.yaml 的锁，直接按 package.json 装
-  npm install --no-audit --no-fund
-  log "构建前端"
-  npm run build
-fi
-[[ -f "$APP_DIR/dist/admin.html" ]] || die "构建产物里没有 dist/admin.html，前端没构建成功"
+run_pnpm() {
+  runuser -u "$BUILD_USER" -- env -i PATH="$NODE_DIR:/usr/local/bin:/usr/bin:/bin" \
+    XDG_CONFIG_HOME="$BUILD_ROOT/config" XDG_CACHE_HOME="$BUILD_ROOT/cache" XDG_DATA_HOME="$BUILD_ROOT/share" \
+    COREPACK_HOME="$BUILD_ROOT/corepack" CI=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 "${PM[@]}" "$@"
+}
 
-# 3.5 构建完就把开发依赖删掉
-#
-# 线上只需要 dependencies（vue、pinyin-pro 等运行时包）。vite / esbuild / typescript
-# 这些只在构建时用，留在服务器上纯占空间，还会让安全扫描按版本报"Vite 漏洞"。
-# 想跳过这步：SKIP_PRUNE=1
-if [[ "${SKIP_PRUNE:-0}" == "1" ]]; then
-  log "SKIP_PRUNE=1，保留开发依赖"
-else
-  log "清理开发依赖（生产环境用不到 vite/esbuild）"
-  if [[ "$PKG" == "pnpm" ]]; then
-    # pnpm 没有稳定的 prune 子命令，用「按生产模式重装」达到同样效果
-    pnpm install --prod --frozen-lockfile || log "pnpm install --prod 失败，已忽略"
-  else
-    npm prune --omit=dev --no-audit --no-fund || log "npm prune 失败，已忽略"
+# 3. 安装、构建、裁剪均使用同一份锁文件。
+(
+  cd "$BUILD_ROOT/app"
+  run_pnpm install --frozen-lockfile
+  run_pnpm build
+  if [[ "${SKIP_PRUNE:-0}" != 1 ]]; then
+    run_pnpm install --prod --frozen-lockfile
   fi
-fi
+)
+[[ -f "$BUILD_ROOT/app/dist/admin.html" && -f "$BUILD_ROOT/app/dist/index.html" ]] || die "前端构建不完整"
+rsync -a --delete --chown=root:root --chmod=go-w,go+rX --exclude /.git/ \
+  --exclude '/.env*' --exclude /app.env --exclude /data --exclude /server/data \
+  "$BUILD_ROOT/app/" "$APP_DIR/"
+chown root:root "$APP_DIR"
+chmod 755 "$APP_DIR"
+chown -R "$RUN_USER:$RUN_USER" "$DATA_DIR"
+chmod 700 "$DATA_DIR"
 
 # 4. 配置文件
 if [[ -f "$ENV_FILE" ]]; then
   log "$ENV_FILE 已存在，保留不动"
 else
   log "生成 $ENV_FILE（请检查里面的路径与开关）"
+  umask 077
   cat > "$ENV_FILE" <<EOF
 PORT=5181
 HOST=127.0.0.1
@@ -178,13 +210,13 @@ COOKIE_SECURE=1
 TRUST_PROXY=1
 LOG_LEVEL=silent
 EOF
-  chmod 600 "$ENV_FILE"
 fi
+chown root:root "$ENV_FILE"
+chmod 600 "$ENV_FILE"
 
 # 5. systemd（想用 1Panel 面板的「Node 项目」来托管进程时，加 SKIP_SERVICE=1 跳过这步）
 if [[ "${SKIP_SERVICE:-0}" == "1" ]]; then
   log "SKIP_SERVICE=1，跳过 systemd，进程交给 1Panel 面板托管"
-  chown -R "$RUN_USER:$RUN_USER" "$APP_DIR" "$DATA_DIR" 2>/dev/null || true
   cat <<EOF
 
 已装好依赖并完成构建。接下来在 1Panel 面板里新建「Node 项目」：
@@ -219,9 +251,9 @@ sed -e "s#^WorkingDirectory=.*#WorkingDirectory=$APP_DIR#" \
     -e "s#^Group=.*#Group=$RUN_USER#" \
     -e "s#^ReadWritePaths=.*#ReadWritePaths=$DATA_DIR#" \
     -e "s#^ProtectHome=.*#ProtectHome=$PROTECT_HOME#" \
-    "$APP_DIR/deploy/songlist.service" > "$SERVICE"
+    "$SRC/deploy/songlist.service" > "$SERVICE"
+chmod 644 "$SERVICE"
 
-chown -R "$RUN_USER:$RUN_USER" "$APP_DIR" "$DATA_DIR"
 systemctl daemon-reload
 systemctl enable songlist >/dev/null
 systemctl restart songlist
@@ -234,14 +266,14 @@ cat <<EOF
 
 完成。接下来：
 
-  1. 看启动日志，第一次会打印随机管理员密码（只显示这一次）：
-       journalctl -u songlist -n 40 --no-pager
+  1. 仅新站未设置密码时，交互设置管理员密码：
+       sudo -u "$RUN_USER" "$NODE_BIN" "$APP_DIR/scripts/reset-password.mjs" --data-dir "$DATA_DIR"
 
   2. Nginx / 1Panel 反向代理到 127.0.0.1:5181（见 deploy/nginx-site.conf）
 
-  3. 打开 https://你的域名/admin 登录，然后到「账号安全」改密码
+  3. 打开 https://你的域名/admin 登录，使用环境变量初始密码时请按提示改密
 
-  4. 备份只需要管这一个目录：
-       $DATA_DIR
+  4. 生成完整备份：
+       "$NODE_BIN" "$APP_DIR/scripts/backup-data.mjs" "$DATA_DIR" /root/backup/songlist.tar.gz
 
 EOF

@@ -45,7 +45,7 @@ async function submit() {
   try {
     await api.changePassword(currentPassword, newPassword)
     form.value = { currentPassword: '', newPassword: '', confirmPassword: '' }
-    doneMessage.value = '密码已更新，其他设备已下线，请重新登录'
+    doneMessage.value = '密码已更新，其他设备已下线'
     show('密码已更新')
     emit('password-changed')
   } catch (err) {
@@ -83,8 +83,7 @@ async function logoutNow() {
     <div v-if="props.passwordIsInitial" class="adm-card" style="border-color: #ff8a8a88">
       <h3 style="margin: 0 0 6px; font-size: 15px; color: #ff8a8a">⚠ 你还在用初始密码</h3>
       <p class="adm-hint" style="font-size: 13px">
-        初始密码是后端首次启动时打印在控制台里的，可能已经被别人看到。
-        请立刻在下面设置一个新密码（至少 8 位，别用常见词）。
+        请设置一个新密码（至少 8 位，避免使用常见词）。
       </p>
     </div>
 

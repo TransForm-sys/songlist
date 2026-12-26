@@ -2,8 +2,10 @@
  * 登录与会话。密码用 scrypt 加盐哈希，会话 id 是随机串，存在 SQLite 里，
  * 浏览器只拿到 HttpOnly cookie。
  */
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
+import { promisify } from 'node:util'
 
+const deriveKey = promisify(scrypt)
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 }
 export const SESSION_COOKIE = 'songlist_session'
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -25,13 +27,13 @@ export function hashPassword(password) {
   ].join('$')
 }
 
-export function verifyPassword(password, stored) {
+export async function verifyPassword(password, stored) {
   try {
     const [scheme, N, r, p, saltB64, hashB64] = String(stored).split('$')
     if (scheme !== 'scrypt') return false
     const salt = Buffer.from(saltB64, 'base64')
     const expected = Buffer.from(hashB64, 'base64')
-    const actual = scryptSync(password, salt, expected.length, {
+    const actual = await deriveKey(password, salt, expected.length, {
       N: Number(N),
       r: Number(r),
       p: Number(p),
@@ -101,7 +103,7 @@ export function upsertUser(db, username, password) {
 export function setPassword(db, userId, newPassword) {
   const strength = checkPasswordStrength(newPassword)
   if (!strength.ok) throw Object.assign(new Error(strength.message), { statusCode: 400 })
-  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
+  db.prepare('UPDATE users SET password_hash = ?, updated_at = MAX(?, created_at + 1) WHERE id = ?').run(
     hashPassword(newPassword),
     Date.now(),
     userId,
@@ -135,7 +137,7 @@ export function ensureAdmin(db, { username, password, generatedPassword, passwor
   const user = username || process.env.ADMIN_USER || 'admin'
 
   if (countUsers(db) > 0) {
-    return { username: user, password: null, generated: false, created: false }
+    return { username: user, generated: false, created: false }
   }
 
   const now = Date.now()
@@ -146,7 +148,7 @@ export function ensureAdmin(db, { username, password, generatedPassword, passwor
     db.prepare(
       'INSERT INTO users (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)',
     ).run(user, passwordHash, now, now)
-    return { username: user, password: null, generated: false, created: true }
+    return { username: user, generated: false, created: true }
   }
 
   const secret = password || generatedPassword
@@ -157,7 +159,6 @@ export function ensureAdmin(db, { username, password, generatedPassword, passwor
   upsertUser(db, user, secret)
   return {
     username: user,
-    password: password ? null : secret,
     generated: !password,
     created: true,
   }

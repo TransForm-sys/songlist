@@ -18,7 +18,7 @@ const BASE = `http://127.0.0.1:${PORT}`
 const PASSWORD = 'E2e-Test-Pass-2026'
 const NEW_PASSWORD = 'E2e-New-Pass-2026'
 
-const distDir = join(ROOT, 'dist')
+const distDir = resolve(ROOT, process.env.ADMIN_TEST_DIST ?? 'dist')
 if (!existsSync(join(distDir, 'admin.html'))) {
   console.error('dist/admin.html 不存在。先跑一次 pnpm build（它会同时构建前台和后台）。')
   process.exit(1)
@@ -28,7 +28,7 @@ mkdirSync(join(ROOT, '.tmp'), { recursive: true })
 const workDir = mkdtempSync(join(ROOT, '.tmp', 'admin-e2e-'))
 const dataDir = join(workDir, 'data')
 // 截图放固定目录，别跟着临时数据目录一起被删掉，方便事后人工看
-const shotDir = join(ROOT, '.shots', 'e2e-admin')
+const shotDir = resolve(ROOT, process.env.ADMIN_TEST_SHOTS ?? '.shots/e2e-admin')
 mkdirSync(shotDir, { recursive: true })
 
 const { check, summary } = createChecker()
@@ -43,6 +43,8 @@ const server = spawn(process.execPath, [join(ROOT, 'server', 'index.mjs')], {
     STATIC_DIR: distDir,
     ADMIN_USER: 'admin',
     ADMIN_PASSWORD: PASSWORD,
+    ADMIN_PASSWORD_HASH: '',
+    COOKIE_SECURE: '0',
     LOG_LEVEL: 'silent',
     BACKUP_KEEP: '10',
   },
@@ -98,7 +100,7 @@ try {
 
   await page.fill('[data-testid=login-password]', PASSWORD)
   await page.click('[data-testid=login-submit]')
-  const loggedIn = await page.waitFor('[data-testid=nav-songs]', 10000)
+  const loggedIn = await page.waitFor('[data-testid=password-current]', 10000)
   check('用正确密码能登录并进入后台', loggedIn)
   const userText = await page.text('[data-testid=admin-user]')
   check('显示当前登录用户', userText.includes('admin'), userText)
@@ -107,6 +109,40 @@ try {
     await page.exists('[data-testid=admin-initial-password-warning]'),
     '（该元素不存在时算未通过）',
   )
+  /* ---------------- 改密码 ---------------- */
+  console.log('\n【账号安全】')
+  await page.click('[data-testid=nav-account]')
+  const accountReady = await page.waitFor('[data-testid=password-current]', 6000)
+  check('账号安全页能打开', accountReady)
+
+  // 先试一个不一致的确认密码
+  await page.fill('[data-testid=password-current]', PASSWORD)
+  await page.fill('[data-testid=password-new]', NEW_PASSWORD)
+  await page.fill('[data-testid=password-confirm]', `${NEW_PASSWORD}-不一致`)
+  await page.click('[data-testid=password-save]')
+  await sleep(900)
+  const mismatchStayed = await page.exists('[data-testid=password-current]')
+  check('两次输入不一致时不会提交', mismatchStayed)
+
+  await page.fill('[data-testid=password-confirm]', NEW_PASSWORD)
+  await page.click('[data-testid=password-save]')
+  await sleep(1800)
+  const newPasswordWorks = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: BASE },
+    body: JSON.stringify({ username: 'admin', password: NEW_PASSWORD }),
+  }).then((response) => response.status)
+  const oldPasswordFails = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: BASE },
+    body: JSON.stringify({ username: 'admin', password: PASSWORD }),
+  }).then((response) => response.status)
+  check('改密码后新密码可用', newPasswordWorks === 200, `HTTP ${newPasswordWorks}`)
+  check('改密码后旧密码失效', oldPasswordFails === 401, `HTTP ${oldPasswordFails}`)
+  await page.shot('admin-11-account')
+
+  await page.click('[data-testid=nav-songs]')
+  await page.waitFor('[data-testid=song-row]', 8000)
   await page.shot('admin-03-songs')
 
   /* ---------------- 曲库：列表 / 搜索 ---------------- */
@@ -475,38 +511,6 @@ try {
       check('回滚后服务仍然正常', Number.isFinite(songsAfterRestore), `${songsAfterRestore} 首`)
     }
   }
-
-  /* ---------------- 改密码 ---------------- */
-  console.log('\n【账号安全】')
-  await page.click('[data-testid=nav-account]')
-  const accountReady = await page.waitFor('[data-testid=password-current]', 6000)
-  check('账号安全页能打开', accountReady)
-
-  // 先试一个不一致的确认密码
-  await page.fill('[data-testid=password-current]', PASSWORD)
-  await page.fill('[data-testid=password-new]', NEW_PASSWORD)
-  await page.fill('[data-testid=password-confirm]', `${NEW_PASSWORD}-不一致`)
-  await page.click('[data-testid=password-save]')
-  await sleep(900)
-  const mismatchStayed = await page.exists('[data-testid=password-current]')
-  check('两次输入不一致时不会提交', mismatchStayed)
-
-  await page.fill('[data-testid=password-confirm]', NEW_PASSWORD)
-  await page.click('[data-testid=password-save]')
-  await sleep(1800)
-  const newPasswordWorks = await fetch(`${BASE}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: NEW_PASSWORD }),
-  }).then((response) => response.status)
-  const oldPasswordFails = await fetch(`${BASE}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: PASSWORD }),
-  }).then((response) => response.status)
-  check('改密码后新密码可用', newPasswordWorks === 200, `HTTP ${newPasswordWorks}`)
-  check('改密码后旧密码失效', oldPasswordFails === 401, `HTTP ${oldPasswordFails}`)
-  await page.shot('admin-11-account')
 
   /* ---------------- 退出登录 ---------------- */
   console.log('\n【退出登录】')

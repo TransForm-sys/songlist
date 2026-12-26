@@ -5,4 +5,12 @@ data
 .git
 .gitignore
 *.log
+*.tar.gz
+*.db
+*.db-wal
+*.db-shm
+.tmp
+.shots
+app.env
+.env*
 docs/screenshots

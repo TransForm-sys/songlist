@@ -30,7 +30,11 @@ const server = spawn(process.execPath, [join(ROOT, 'server', 'index.mjs')], {
     DATA_DIR: DATA,
     STATIC_DIR: STATIC,
     PORT: String(PORT),
+    ADMIN_USER: 'admin',
+    ADMIN_PASSWORD_HASH: '',
     ADMIN_PASSWORD: 'shot-1234',
+    COOKIE_SECURE: '0',
+    HOST: '127.0.0.1',
     LOG_LEVEL: 'silent',
   },
   stdio: 'ignore',
@@ -55,14 +59,21 @@ let putStatus = 0
 try {
   const login = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', origin: BASE },
     body: JSON.stringify({ username: 'admin', password: 'shot-1234' }),
   })
   loginStatus = login.status
   const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0]
+  const headers = { 'content-type': 'application/json', origin: BASE, cookie }
+  const changed = await fetch(`${BASE}/api/admin/password`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ currentPassword: 'shot-1234', newPassword: 'layout-shot-2026' }),
+  })
+  if (!changed.ok) throw new Error(`临时账号改密失败：${changed.status}`)
   const put = await fetch(`${BASE}/api/admin/settings`, {
     method: 'PUT',
-    headers: { 'content-type': 'application/json', cookie },
+    headers,
     body: JSON.stringify({
       streamerName: '临小渺',
       liveUrl: 'https://live.bilibili.com/123456',

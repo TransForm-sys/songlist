@@ -5,7 +5,7 @@
  *
  * 环境变量：
  *   PORT / HOST            监听地址（默认 127.0.0.1:5181）
- *   ADMIN_USER/ADMIN_PASSWORD  管理员账号（给了就每次启动同步密码）
+ *   ADMIN_USER/ADMIN_PASSWORD  仅用于首次建号
  *   DATA_DIR               数据目录（默认 server/data）
  *   STATIC_DIR             前端构建产物目录（默认 dist）
  *   BACKUP_KEEP            保留备份份数（默认 60）
@@ -14,7 +14,7 @@
  */
 import { createServer } from 'node:http'
 import { isIP } from 'node:net'
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,7 +23,8 @@ import {
   ensureDir,
   getSettings,
   insertSong,
-  nextPosition,
+  getMeta,
+  setMeta,
   openDatabase,
   rebuildSearchBlobs,
   saveProfile,
@@ -34,7 +35,7 @@ import {
   ensureAdmin,
   generatePassword,
   getSessionUser,
-  passwordUpdatedAt,
+  isInitialPassword,
 } from './lib/auth.mjs'
 import { ensureBackupDir, pruneOrphanFiles } from './lib/backup.mjs'
 import { writeStaticExports } from './lib/export.mjs'
@@ -72,6 +73,8 @@ const config = {
   trustProxy: process.env.TRUST_PROXY === '1',
   adminPath: '/admin',
 }
+config.exportDir = join(config.dataDir, 'exports')
+ensureDir(config.exportDir)
 config.uploadsDir = join(config.dataDir, 'uploads')
 config.backupsDir = join(config.dataDir, 'backups')
 
@@ -93,71 +96,46 @@ try {
     username: process.env.ADMIN_USER,
     password: process.env.ADMIN_PASSWORD,
     passwordHash: process.env.ADMIN_PASSWORD_HASH,
-    generatedPassword: generatePassword(),
+    generatedPassword: generatePassword(24),
   })
 } catch (error) {
   console.error(`管理员账号初始化失败：${error.message}`)
   process.exit(1)
 }
 if (admin.created && admin.generated) {
-  bootLines.push(`已创建管理员账号：${admin.username} / ${admin.password}`)
-  bootLines.push('这是随机密码，只在这里显示一次；请登录后到「账号安全」里改掉。')
-  bootLines.push('（密码在数据库里只存 scrypt 哈希，服务器上不会留下明文）')
-} else if (admin.created) {
-  bootLines.push(`已创建管理员账号：${admin.username}（密码来自环境变量，数据库中只保存哈希）`)
-} else {
-  const info = passwordUpdatedAt(db, admin.username)
-  const changed = info && info.updatedAt > info.createdAt + 1000
-  bootLines.push(
-    `管理员账号：${admin.username}${changed ? '' : '（当前仍是初始密码，建议尽快修改）'}`,
-  )
+  bootLines.push('管理员账号已创建。请在服务器上使用 scripts/reset-password.mjs 设置登录密码。')
+} else if (isInitialPassword(db, admin.username)) {
+  bootLines.push('首次登录需要先修改管理员密码。')
 }
 
-// 数据库为空时，把现有的静态歌单灌进来，保证前台和后台看到的一样
-if (countSongs(db) === 0) {
-  const listCandidates = [join(config.publicDir, 'list.txt'), join(config.staticDir, 'list.txt')]
-  const listFile = listCandidates.find((file) => existsSync(file))
-  if (listFile) {
-    try {
+// 升级旧库时保留空曲库。仅首次建库的 pending 状态允许自动导入。
+if (getMeta(db, 'seed_status') === 'pending') {
+  const listFile = [config.publicDir, config.staticDir]
+    .map((dir) => join(dir, 'list.txt'))
+    .find((file) => existsSync(file))
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (listFile && !countSongs(db) && getMeta(db, 'seed_status') === 'pending') {
       const parsed = parseListTxt(readFileSync(listFile, 'utf8'))
-      let position = 1
-      db.exec('BEGIN')
-      for (const song of parsed.songs) {
-        insertSong(db, song, position)
-        position++
-      }
-      db.exec('COMMIT')
-      if (parsed.meta.streamerName || parsed.meta.liveUrl) {
-        saveSettings(db, {
-          streamerName: parsed.meta.streamerName || undefined,
-          liveUrl: parsed.meta.liveUrl || undefined,
-        })
-      }
+      for (const [index, song] of parsed.songs.entries()) insertSong(db, song, index + 1)
+      const { streamerName, liveUrl } = parsed.meta
+      if (streamerName) saveSettings(db, { streamerName })
+      if (liveUrl) saveSettings(db, { liveUrl })
       const profileFile = join(config.publicDir, 'profile.json')
-      if (existsSync(profileFile)) {
-        try {
-          saveProfile(db, JSON.parse(readFileSync(profileFile, 'utf8')))
-        } catch {
-          /* 静态简介格式有问题就跳过 */
-        }
-      }
-      bootLines.push(`已从 ${listFile.replace(ROOT + '\\', '').replace(ROOT + '/', '')} 导入 ${parsed.songs.length} 首歌`)
-    } catch (error) {
-      try {
-        if (db.isTransaction) db.exec('ROLLBACK')
-      } catch {
-        /* 回滚失败也不能掩盖最初的导入错误 */
-      }
-      bootLines.push(`导入静态歌单失败：${error.message}`)
+      if (existsSync(profileFile)) saveProfile(db, JSON.parse(readFileSync(profileFile, 'utf8')))
+      bootLines.push(`已导入 ${parsed.songs.length} 首歌`)
     }
-  } else {
-    bootLines.push('数据库是空的，也没有找到 list.txt，先登录后台添加歌曲吧')
+    setMeta(db, 'seed_status', 'done')
+    db.exec('COMMIT')
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
   }
 }
 
 const reindexed = rebuildSearchBlobs(db)
 if (reindexed) bootLines.push(`已为重排检索的 ${reindexed} 首歌补齐拼音索引`)
-writeStaticExports(db, config.staticDir, { silent: true })
+writeStaticExports(db, config.exportDir)
 pruneOrphanFiles(db, config.backupsDir)
 
 /* ------------------------------ HTTP ------------------------------ */
@@ -181,6 +159,17 @@ function logRequest(req, status, startedAt, extra = '') {
   console.log(
     `${new Date().toISOString().slice(11, 19)} ${String(status).padEnd(3)} ${req.method.padEnd(6)} ${req.url} ${ms}ms${extra}`,
   )
+}
+
+function checkWriteOrigin(req) {
+  const origin = req.headers.origin
+  const forwarded = config.trustProxy && req.headers['x-forwarded-proto']
+  const scheme = config.cookieSecure || forwarded === 'https' ? 'https' : 'http'
+  const host = req.headers.host?.toLowerCase()
+  const defaultPort = scheme === 'https' ? /:443$/ : /:80$/
+  if (!host || origin !== `${scheme}://${host.replace(defaultPort, '')}`) {
+    throw Object.assign(new Error('请求来源与本站不匹配，请刷新后台重试'), { statusCode: 403 })
+  }
 }
 
 async function handleApi(req, res, url) {
@@ -213,6 +202,7 @@ async function handleApi(req, res, url) {
     return
   }
   ctx.params = matched.params
+  const path = url.pathname.replace(/\/$/, '')
 
   if (url.pathname.startsWith('/api/admin/') && !user) {
     sendError(res, 401, '未登录或登录已过期')
@@ -222,16 +212,27 @@ async function handleApi(req, res, url) {
 
   try {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      const type = String(req.headers['content-type'] ?? '')
-      if (type.includes('application/json')) {
+      checkWriteOrigin(req)
+      const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+      if (type === 'application/json') {
         const limit =
-          url.pathname === '/api/auth/login' || url.pathname === '/api/admin/password'
+          path === '/api/auth/login' || path === '/api/admin/password'
             ? 16 * 1024
             : 12 * 1024 * 1024
         ctx.body = await readJson(req, { limit })
+      } else if (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0) {
+        throw Object.assign(new Error('请求体必须使用 application/json'), { statusCode: 415 })
       }
+      // 读取上传内容期间可能发生退出、改密或会话过期。
+      if (user) ctx.user = getSessionUser(db, cookies[SESSION_COOKIE])
     }
 
+    if (path.startsWith('/api/admin/')) {
+      if (!ctx.user) throw Object.assign(new Error('未登录或登录已过期'), { statusCode: 401 })
+      if (path !== '/api/admin/password' && isInitialPassword(db, ctx.user.username)) {
+        throw Object.assign(new Error('请先修改初始密码'), { statusCode: 403 })
+      }
+    }
     const result = await matched.handler(ctx)
     if (cookiesToSet.length) res.setHeader('Set-Cookie', cookiesToSet)
     if (result !== undefined && !res.writableEnded) sendJson(res, result)
@@ -251,6 +252,14 @@ async function handleApi(req, res, url) {
 
 function handleStatic(req, res, pathname) {
   const startedAt = Date.now()
+
+  // 运行期导出与只读构建目录分开，公开 URL 保持兼容。
+  if (pathname === '/list.txt' || pathname === '/profile.json') {
+    if (!serveFile(req, res, join(config.exportDir, pathname.slice(1)))) {
+      sendError(res, 503, '静态导出暂不可用')
+    }
+    return
+  }
 
   // 上传的图片
   if (pathname.startsWith('/uploads/')) {
@@ -349,7 +358,7 @@ function shutdown(signal) {
   console.log(`\n收到 ${signal}，正在关闭…`)
   server.close(() => {
     try {
-      writeStaticExports(db, config.staticDir, { silent: true })
+      writeStaticExports(db, config.exportDir)
       db.close()
     } catch {
       /* 忽略 */

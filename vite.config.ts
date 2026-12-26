@@ -15,7 +15,7 @@ export default defineConfig({
       ignored: ['**/.*.tmpdir/**', '**/*.tmp', '**/node_modules/**', '**/dist/**', '**/server/data/**'],
     },
     proxy: {
-      '/api': { target: API_TARGET, changeOrigin: true },
+      '/api': { target: API_TARGET, changeOrigin: false },
       '/uploads': { target: API_TARGET, changeOrigin: true },
     },
   },

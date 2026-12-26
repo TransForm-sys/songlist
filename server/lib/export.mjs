@@ -1,9 +1,9 @@
 /**
  * 把数据库里的内容再导出成 list.txt / profile.json。
- * 这样前台即使后端挂了，退回纯静态文件也照样能用；
- * 同时导出的 list.txt 还能直接回填到表格里。
+ * 服务在数据目录下生成静态副本，list.txt 也可直接回填到表格里。
  */
-import { existsSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getProfile, getSettings, listAllSongs } from './db.mjs'
 
@@ -49,10 +49,17 @@ export function renderProfileJson(profile) {
   return `${JSON.stringify(profile ?? {}, null, 2)}\n`
 }
 
-/**
- * 把导出文件写到指定目录（通常是前端构建产物目录）。
- * 目录不存在就跳过，避免在没构建过前端的情况下凭空造出 dist/。
- */
+// 临时文件与目标文件放在同一目录，写完后原子替换。
+function replaceFile(file, content) {
+  const temporary = file + '.' + randomUUID() + '.tmp'
+  try {
+    writeFileSync(temporary, content, { flag: 'wx' })
+    renameSync(temporary, file)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
+}
+
 export function writeStaticExports(db, staticDir, { silent = false } = {}) {
   if (!staticDir) return null
   if (!existsSync(staticDir)) return null
@@ -62,8 +69,8 @@ export function writeStaticExports(db, staticDir, { silent = false } = {}) {
   const listTxt = renderListTxt({ ...settings, songs })
   const profileJson = renderProfileJson(profile)
   try {
-    writeFileSync(join(staticDir, 'list.txt'), listTxt, 'utf8')
-    writeFileSync(join(staticDir, 'profile.json'), profileJson, 'utf8')
+    replaceFile(join(staticDir, 'list.txt'), listTxt)
+    replaceFile(join(staticDir, 'profile.json'), profileJson)
   } catch (error) {
     if (!silent) console.warn('[export] 写静态文件失败:', error.message)
     return null

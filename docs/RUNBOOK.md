@@ -30,52 +30,18 @@
 
 ## 阶段一：现在就能做（不依赖备案）
 
-### ✅ 步骤 0：把这次的改动传上去（一次性）
+### ✅ 步骤 0：同步完整源码
 
-把本地这些文件传到服务器对应路径（`D:\13935\website-opt\songlist\` → `/home/ubuntu/songlist/`）：
+将更新后的源码放到 `/home/ubuntu/songlist/`。保留 `/opt/songlist/app.env` 和独立的数据目录。准备系统安装的 Node 24、pnpm 或 Corepack、rsync、runuser 和 tar。确认构建用户和服务用户均可使用 Node。
 
-```
-package.json                              消除 npm 警告（前面提过但还没传）
-server/lib/export.mjs                     导出的 list.txt 不再出现 SC 列
-src/composables/useSongList.ts            SC 数据检测
-src/App.vue                               前台隐藏 SC 筛选
-src/components/SongList.vue               前台隐藏 SC 列
-src/admin/views/SongsView.vue             后台隐藏 SC 列 / 筛选 / 统计 / 批量字段
-src/admin/components/SongEditor.vue       编辑表单隐藏 SC 字段
-src/admin/views/ImportView.vue            导入页隐藏 SC 预览列与统一选项
-scripts/verify.ts                         新增测试（可选）
-docs/RUNBOOK.md                           这份手册（可选，方便服务器上查）
-deploy/nginx-site.conf                    配置参考（可选）
-```
-
-懒得挑就**整个项目重传**覆盖。然后跑一次部署：
+### ✅ 步骤 1：部署并检查
 
 ```bash
-sudo env NODE_BIN=/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node RUN_USER=ubuntu \
-     bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
-```
-
-**验证**（浏览器 **Ctrl+F5 强刷**）：
-
-```bash
+sudo bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
 bash /opt/songlist/app/deploy/check-site.sh https://example.com
-curl -s https://example.com/list.txt | head -3     # 表头里不该有「需要SC」
 ```
 
----
-
-### ✅ 步骤 1：传 `package.json`，消掉 npm 警告
-
-1. 把本地 `D:\13935\website-opt\songlist\package.json` 传到服务器 **`/home/ubuntu/songlist/package.json`** 覆盖
-2. 验证：
-
-```bash
-grep -A2 allowScripts /home/ubuntu/songlist/package.json
-```
-
-应看到 `"allowScripts": { "esbuild": true }`。
-
-> 这一步只是让下次部署日志干净，**不做也不影响任何功能**。
+安装脚本默认使用 `songlist-build` 构建、`songlist` 运行，应用文件归 root 所有。已有部署使用其他账号或 Node 路径时请参照 [部署说明](../DEPLOY.md) 核对参数。新站按本文附一的命令设置管理员密码。
 
 ---
 
@@ -128,16 +94,13 @@ bash /opt/songlist/app/deploy/check-site.sh https://example.com
 | 脚本内容 | 见下 |
 
 ```bash
-mkdir -p /root/backup
-tar czf /root/backup/songlist-$(date +\%F).tar.gz -C /opt/songlist data
+set -eu
+/usr/bin/node /opt/songlist/app/scripts/backup-data.mjs /opt/songlist/data "/root/backup/songlist-$(date +%F).tar.gz"
 # 只保留最近 14 份
 ls -1t /root/backup/songlist-*.tar.gz | tail -n +15 | xargs -r rm -f
 ```
 
-**验证**：手动执行一次，然后 `ls -lh /root/backup/` 看到压缩包即成功。
-
-> **只需要备份 `/opt/songlist/data` 这一个目录** —— 数据库、自动备份、上传的图片都在里面。
-> 恢复方法：把解压出来的 `data` 放回 `/opt/songlist/`，再 `systemctl restart songlist`。
+**验证**：手动执行一次，用 `tar tzf` 查看归档中的 `data/songlist.db`、`data/backups` 和 `data/uploads`。脚本会校验数据库并清除快照中的登录会话。另存配置 `/opt/songlist/app.env`，将备份同步到异地。按[恢复步骤](DEPLOY-FRESH.md#b2-恢复)停服并整体替换数据目录，再 `systemctl restart songlist`。
 
 ---
 
@@ -245,19 +208,18 @@ sudo systemctl restart songlist
 # 看日志
 journalctl -u songlist -n 50 --no-pager
 
-# 改/重置管理员密码（★ 不要加 sudo）
+# 设置或重置管理员密码（默认服务账号）
 cd /opt/songlist/app
-/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node scripts/reset-password.mjs \
-  --data-dir /opt/songlist/data --generate
+sudo -u songlist node scripts/reset-password.mjs \
+  --data-dir /opt/songlist/data
 
 # 换歌单（命令行方式）
 cd /opt/songlist/app
-/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node scripts/reset-data.mjs \
-  --data-dir /opt/songlist/data --import /home/ubuntu/歌单.tsv --replace --yes --streamer "主播名"
+sudo -u songlist node scripts/reset-data.mjs \
+  --data-dir /opt/songlist/data --import /opt/songlist/data/歌单.tsv --replace --yes --streamer "主播名"
 
 # 部署/更新（改了代码之后）
-sudo env NODE_BIN=/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node RUN_USER=ubuntu \
-     bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
+sudo bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
 
 # 部署后自检
 bash /opt/songlist/app/deploy/check-site.sh https://example.com
@@ -277,7 +239,7 @@ bash /opt/songlist/app/deploy/check-site.sh https://example.com
 | 外网打不开、内网 curl 正常 | 云厂商**安全组**没放行 80/443 |
 | 首页空白、控制台报 404 | 前端构建产物旧了：重跑一次 `install.sh` |
 | 前台显示「数据来自 list.txt」 | `/api` 没转发过去：检查站点反代配置 |
-| 忘了管理员密码 | 用附一的 reset-password 命令；**不要加 sudo** |
+| 忘了管理员密码 | 用附一的 reset-password 命令；使用服务账号执行 |
 
 ---
 
@@ -285,7 +247,7 @@ bash /opt/songlist/app/deploy/check-site.sh https://example.com
 
 1. **不要把 5181 端口开到公网** —— `app.env` 里保持 `HOST=127.0.0.1`，对外只走 Nginx 的 80/443。
 2. **Cloudflare 不要用 Flexible 模式** —— 源站开强制 HTTPS 时会变成无限重定向。
-3. **不要 `sudo` 跑 `reset-password.mjs`** —— 会把数据库文件属主变成 root，服务用户之后写不进去。
+3. **以服务账号重置密码**。默认使用 `sudo -u songlist node scripts/reset-password.mjs --data-dir /opt/songlist/data`，以保持数据库文件属主正确。
 4. **不要手写 `ssl_certificate` 路径** —— 让 1Panel 申请/上传证书后自动写入。
 5. **不要让 systemd 和面板「Node 项目」同时管这个进程** —— 会抢端口重复启动。
 6. **不要直接用 `npm install` 改 `/opt/songlist/app` 的依赖** —— 那里是部署产物目录，改依赖要改源码再重跑 `install.sh`。
@@ -310,4 +272,4 @@ bash /opt/songlist/app/deploy/check-site.sh https://example.com
 ```
 
 **数据流**：浏览器 → Nginx(80/443) → Node(5181) → SQLite。
-Node 每次写库后会同步再生 `dist/list.txt` 和 `dist/profile.json`，所以就算后端挂了，前台也能退回读静态文件。
+Node 将最新导出写到 `/opt/songlist/data/exports/`。Nginx 需将 `/list.txt` 和 `/profile.json` 一起转发给 Node。

@@ -159,9 +159,13 @@ function etagMatches(header, etag) {
 }
 
 /** 公开读接口：允许浏览器/网关缓存，但每次用 ETag 协商，数据没变就回 304 */
-export function sendCacheableJson(req, res, data, { etagPayload = data } = {}) {
+export function prepareJson(data, etagPayload = data) {
   const body = Buffer.from(JSON.stringify(data), 'utf8')
   const etag = `W/"${createHash('sha1').update(JSON.stringify(etagPayload)).digest('base64url')}"`
+  return { body, etag }
+}
+
+export function sendCacheableJson(req, res, { body, etag }) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'public, no-cache',

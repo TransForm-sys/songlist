@@ -52,13 +52,9 @@ pnpm dev              # 只起前端（会把 /api 代理到 5181）
 pnpm dev:server       # 只起后端（改代码自动重启）
 ```
 
-**首次启动会打印一次管理员密码**（只显示这一次，数据库里只存 scrypt 哈希）：
+**新站首次启动后**，另开一个终端，在项目根目录为默认账号 `admin` 设置密码。忘记密码时也可执行同一命令。自定义数据目录时请加 `--data-dir <目录>`，自定义账号时加 `--user <账号>`。
 
-```
-· 已创建管理员账号：admin / xxxxxxxxxxxx
-```
-
-登录后请去后台「账号安全」改掉。忘记密码：
+如果通过 `ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_HASH` 创建了账号，首次登录后请先在「账号安全」修改初始密码。
 
 ```bash
 pnpm reset-password                          # 交互式，不回显
@@ -76,11 +72,11 @@ pnpm reset-password --generate               # 生成随机密码
 | 主播资料 | 简介、副标题、标签、链接、四种内容块（公告/文本/列表/键值）、头像与封面（填 URL 或上传图片） |
 | 站点设置 | 主播名、直播间链接、ICP 备案号、公告 |
 | 备份与导出 | 自动备份列表、手动备份、一键回滚、下载备份、导出 `list.txt` / 完整 JSON、操作日志 |
-| 账号安全 | 改密码（改完踢掉其他设备），初始密码未改时全程提醒 |
+| 账号安全 | 改密码（改完踢掉其他设备），初始密码改好后才能使用其他管理功能 |
 
 安全设计：
 
-- 密码只以 **scrypt 哈希**（16 字节随机盐、64 字节密钥）存库，比较用 `timingSafeEqual`；数据库文件、备份、导出里都**没有**明文，也没有 users 表外流；
+- 密码只以 **scrypt 哈希**（16 字节随机盐、64 字节密钥）存库，比较用 `timingSafeEqual`；后台 JSON 导出只含站点设置、资料和歌曲，完整数据库快照另含账号哈希，需妥善保管；
 - 会话是 32 字节随机 id，放在 `HttpOnly` + `SameSite=Lax` cookie 里，可开 `Secure`；
 - 登录失败按 IP 限流（10 分钟 8 次）；
 - 所有写操作前自动备份（同类 5 分钟内合并），覆盖导入/清空/回滚**必定**单独备份；
@@ -91,7 +87,7 @@ pnpm reset-password --generate               # 生成随机密码
 ## 换歌单（三条路，任选）
 
 1. **后台导入**（推荐）：后台 → 批量导入 → 粘贴表格内容 → 选「覆盖」→ 二次确认。
-2. **改静态文件**：直接替换 `public/list.txt` 与 `public/profile.json`，重启后端会重新灌入（仅当库是空的）。
+2. **首次建库**前准备好 `public/list.txt` 与 `public/profile.json`。已有数据库请用后台或命令行导入，清空后重启会保留空歌单。
 3. **命令行**：
 
 ```bash
@@ -162,7 +158,7 @@ https://live.bilibili.com/21465419
 - 拿不到（后端没起、纯静态托管、Nginx 没转发 `/api`）→ 自动退回读静态 `list.txt`，页脚显示「数据来自 list.txt」。
 
 所以这套代码**既能带后台部署，也能当纯静态站扔到 GitHub Pages / Cloudflare Pages**，不需要改代码。
-后端每次写库后都会把 `dist/list.txt` 和 `dist/profile.json` 同步再生一遍，静态回退看到的永远是最新数据。
+服务启动和内容更新时会再生 `DATA_DIR/exports/list.txt` 和 `profile.json`，由 Node 提供 `/list.txt` 和 `/profile.json`。使用 Nginx 托管静态页面时需转发这两个路径。纯静态部署请将这两个导出文件复制到站点根目录。
 
 ---
 
@@ -170,7 +166,7 @@ https://live.bilibili.com/21465419
 
 ```bash
 pnpm verify       # 数据管道：解析 list.txt、统计语种/曲风、校验拼音搜索
-pnpm test:api     # 后端接口：63 项（鉴权、CRUD、导入去重、排序、备份回滚、导出、密码安全…）
+pnpm test:api     # 后端接口，需要 tar（鉴权、CRUD、导入去重、排序、备份回滚、导出、密码安全…）
                   #   在临时目录起独立实例，跑完自动清理，不碰你的真实数据
 pnpm e2e          # 前台端到端：20 项，Chrome DevTools Protocol 真点，含「接口挂掉回退静态」
 pnpm e2e:admin    # 后台端到端：登录、增删改、批量导入、拖拽排序、备份回滚
@@ -204,7 +200,8 @@ scripts/
   api-test.mjs               接口自检
   e2e.mjs / e2e-admin.mjs    端到端自检
   verify.ts                  数据管道自检
-  reset-password.mjs         改密码 / 忘记密码
+  reset-password.mjs         首次设置 / 重置密码
+  backup-data.mjs            在线生成数据库及附件快照（见 DEPLOY.md）
   reset-data.mjs             换歌单 / 清空 / 导入
   dev-all.mjs                同时起前后端
 deploy/                      systemd、Nginx、env 模板、一键安装脚本
@@ -226,7 +223,7 @@ sudo bash deploy/install.sh /path/to/songlist-source
 
 ## 当前状态
 
-`public/list.txt` 里是**示例数据**（779 首，取自线上公开歌单，主播名已替换为占位），
+`public/list.txt` 里是**示例数据**（数量以仓库文件为准），
 `public/profile.json` 是**占位简介**。后台的「批量导入 → 覆盖」或 `pnpm data --import ... --replace`
 可以随时换成你自己的歌单，代码不用动。
 

@@ -29,7 +29,7 @@
    │  上传（1Panel 文件管理 / rsync）
    ▼
 /home/ubuntu/songlist         ← 服务器上的"原料"
-   │  sudo bash deploy/install.sh（rsync + npm install + build + 重启）
+   │  sudo bash deploy/install.sh（pnpm 锁文件构建 + rsync + 重启）
    ▼
 /opt/songlist/app             ← 真正在跑的代码 + dist 产物
 ```
@@ -37,11 +37,10 @@
 **铁律：上传 ≠ 生效。** 改完 `src/` 或 `server/` 必须重跑一次 install.sh：
 
 ```bash
-sudo env NODE_BIN=/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node RUN_USER=ubuntu \
-     bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
+sudo bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
 ```
 
-`scripts/**`、`docs/**`、`*.md` 不影响线上，传不传都行。
+请同步完整源码，包括首次设密和在线备份使用的 `scripts/`。部署前准备 Node 24、pnpm 或 Corepack、rsync、runuser 和 tar。
 
 ---
 
@@ -158,7 +157,7 @@ node scripts/layout-shots.mjs # 布局视觉 + 备案合规断言        → 23/
 
 ## 8. 踩过的坑（别再踩）
 
-1. **上传 ≠ 生效**：必须重跑 `install.sh`（rsync → npm install → build → 重启）。
+1. **上传 ≠ 生效**：必须重跑 `install.sh`（pnpm 按锁文件构建 → rsync → 重启）。
 2. **`sudo` 会重置 PATH**：nvm 的 node 找不到 → 用 `sudo env NODE_BIN=...` 显式指定。
 3. **`ProtectHome=true`** 会让服务看不见 `/home` 下的 node → 单元里要 `read-only`（install.sh 已自适应）。
 4. **`pnpm` 有时不在 PATH** → 用 `node node_modules/vite/bin/vite.js build`。
@@ -177,8 +176,7 @@ node scripts/layout-shots.mjs # 布局视觉 + 备案合规断言        → 23/
 
 ```bash
 # 部署/更新
-sudo env NODE_BIN=/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node RUN_USER=ubuntu \
-     bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
+sudo bash /home/ubuntu/songlist/deploy/install.sh /home/ubuntu/songlist
 
 # 站点自检（11 项）
 bash /opt/songlist/app/deploy/check-site.sh https://example.com
@@ -187,15 +185,15 @@ bash /opt/songlist/app/deploy/check-site.sh https://example.com
 journalctl -u songlist -n 50 --no-pager
 systemctl status songlist --no-pager
 
-# 改/重置管理员密码（★ 不要 sudo）
+# 设置或重置管理员密码（默认服务账号）
 cd /opt/songlist/app
-/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node scripts/reset-password.mjs \
-  --data-dir /opt/songlist/data --generate
+sudo -u songlist node scripts/reset-password.mjs \
+  --data-dir /opt/songlist/data
 
 # 换歌单（命令行）
 cd /opt/songlist/app
-/home/ubuntu/.nvm/versions/node/v24.21.0/bin/node scripts/reset-data.mjs \
-  --data-dir /opt/songlist/data --import /home/ubuntu/歌单.tsv --replace --yes --streamer "临小渺"
+sudo -u songlist node scripts/reset-data.mjs \
+  --data-dir /opt/songlist/data --import /opt/songlist/data/歌单.tsv --replace --yes --streamer "临小渺"
 
 # 本机开发预览
 cd D:\13935\website-opt\songlist

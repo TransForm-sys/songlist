@@ -56,7 +56,7 @@ function readViewFromHash(): ViewKey {
   return (VIEWS.some((item) => item.key === key) ? key : 'songs') as ViewKey
 }
 
-const currentView = computed(() => viewMap[activeView.value])
+const currentView = computed(() => passwordIsInitial.value ? AccountView : viewMap[activeView.value])
 const activeMeta = computed(() => VIEWS.find((item) => item.key === activeView.value))
 
 watch(activeView, (key) => {
@@ -79,6 +79,7 @@ async function bootstrap() {
     if (session.authed && session.user) {
       username.value = session.user.username
       passwordIsInitial.value = session.passwordIsInitial === true
+      if (passwordIsInitial.value) activeView.value = 'account'
     }
   } catch {
     // 后端没起来时也应该显示登录框，让用户看到「网络连接失败」而不是白屏
@@ -101,9 +102,8 @@ async function submitLogin() {
     const result = await api.login(name, form.value.password)
     username.value = result.user.username
     form.value = { username: '', password: '' }
-    // 登录响应里没有 initial 标记，重新问一次 session 才拿得到
-    const session = await api.session().catch(() => null)
-    passwordIsInitial.value = session?.passwordIsInitial === true
+    passwordIsInitial.value = result.passwordIsInitial
+    if (passwordIsInitial.value) activeView.value = 'account'
     show('登录成功')
   } catch (err) {
     const apiError = err as ApiError
@@ -208,6 +208,7 @@ onMounted(() => {
         <nav class="adm-nav">
           <button
             v-for="item in VIEWS"
+            :disabled="passwordIsInitial && item.key !== 'account'"
             :key="item.key"
             type="button"
             class="adm-nav-item"
@@ -246,16 +247,9 @@ onMounted(() => {
         </div>
       </header>
 
-      <button
-        v-if="passwordIsInitial"
-        type="button"
-        class="adm-initial-warning"
-        data-testid="admin-initial-password-warning"
-        @click="activeView = 'account'"
-      >
-        <strong>你还在用初始密码，请尽快修改</strong>
-        <span>点这里去「账号安全」修改 →</span>
-      </button>
+      <div v-if="passwordIsInitial" class="adm-initial-warning" data-testid="admin-initial-password-warning">
+        请先修改初始密码，完成后即可管理歌单。
+      </div>
 
       <main class="adm-main">
         <component

@@ -213,7 +213,7 @@ export const api = {
   session: () => request<SessionInfo>('/api/auth/session'),
 
   login: (username: string, password: string) =>
-    request<{ ok: boolean; user: { username: string } }>('/api/auth/login', {
+    request<{ ok: boolean; user: { username: string }; passwordIsInitial: boolean }>('/api/auth/login', {
       method: 'POST',
       body: { username, password },
       silentUnauthorized: true,
@@ -281,11 +281,11 @@ export const api = {
     }),
 
   bulkImport: (mode: 'append' | 'replace', items: SongInput[]) =>
-    request<BulkResult>('/api/admin/songs/bulk', { method: 'POST', body: { mode, items } }),
+    request<BulkResult>('/api/admin/songs/bulk', { method: 'POST', body: { mode, items, confirm: mode === 'replace' ? mode : undefined } }),
 
   /** 清空曲库（换歌单时用）。属于破坏性操作，界面上要强确认 */
   clearSongs: () =>
-    request<{ ok: boolean; removed: number }>('/api/admin/songs/clear', { method: 'POST', body: {} }),
+    request<{ ok: boolean; removed: number }>('/api/admin/songs/clear', { method: 'POST', body: { confirm: 'clear' } }),
 
   /* 主播资料 */
   getProfile: () => request<{ profile: Profile | null }>('/api/admin/profile'),
@@ -320,7 +320,7 @@ export const api = {
   restoreBackup: (id: number) =>
     request<{ ok: boolean; restored: number; from: BackupInfo; total: number }>(
       `/api/admin/backups/${id}/restore`,
-      { method: 'POST', body: {} },
+      { method: 'POST', body: { confirm: 'restore' } },
     ),
 
   deleteBackup: (id: number) =>

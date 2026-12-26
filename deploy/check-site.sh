@@ -40,7 +40,7 @@ if echo "$HEALTH" | grep -q '"ok":true'; then
   if [[ "${SONGS:-0}" -gt 0 ]]; then
     ok "数据库里有 $SONGS 首歌"
   else
-    bad "数据库里是 0 首歌 —— 后台还没导入歌单？"
+    info "当前曲库为空。如需添加歌曲，请在后台导入。"
   fi
 else
   bad "连不上后端。先看：systemctl status songlist ；journalctl -u songlist -n 50 --no-pager"
@@ -121,7 +121,7 @@ if [[ "$IS_PROXY" == "1" ]]; then
   # 没被网关拦掉（返回 400/401 而不是 413）就说明限制给够了。
   BIG_STATUS="$(head -c 2000000 /dev/zero | tr '\0' 'a' \
     | curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
-      -X POST -H 'Content-Type: application/json' --data-binary @- \
+      -X POST -H 'Content-Type: application/json' -H "Origin: $TARGET" --data-binary @- \
       "$TARGET/api/admin/upload" 2>/dev/null)"
   [[ -n "$BIG_STATUS" ]] || BIG_STATUS=000
   if [[ "$BIG_STATUS" == "413" ]]; then
@@ -134,7 +134,7 @@ if [[ "$IS_PROXY" == "1" ]]; then
 
   # 登录限流依赖 X-Forwarded-For；用非法 JSON 探测接口可达性（返回 400），不要用错误密码消耗限流次数
   LOGIN_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-    -X POST -H 'Content-Type: application/json' \
+    -X POST -H 'Content-Type: application/json' -H "Origin: $TARGET" \
     --data '{' \
     "$TARGET/api/auth/login" 2>/dev/null)"
   [[ -n "$LOGIN_STATUS" ]] || LOGIN_STATUS=000
@@ -163,5 +163,4 @@ if [[ "$FAIL" -gt 0 ]]; then
 fi
 printf '，全部正常 🎉\n'
 echo
-echo "接下来：打开 $TARGET/admin 登录（初始密码在 journalctl -u songlist -n 40 --no-pager 里），"
-echo "并到「账号安全」把初始密码改掉。"
+echo "新站请按 DEPLOY.md 设置管理员密码，然后打开 $TARGET/admin 登录。"

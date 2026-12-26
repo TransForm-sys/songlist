@@ -22,6 +22,7 @@ const CHROME_CANDIDATES = [
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export function findChrome() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN
   const found = CHROME_CANDIDATES.find((path) => existsSync(path))
   if (!found) throw new Error('找不到 Chrome / Edge / Chromium')
   return found
@@ -135,7 +136,10 @@ export async function launchPage({
       await sleep(250)
     }
   }
-  if (!version) throw new Error('Chrome 调试端口没起来')
+  if (!version) {
+    chrome.kill()
+    throw new Error('Chrome 调试端口没起来')
+  }
 
   const ws = new WebSocket(version.webSocketDebuggerUrl)
   await new Promise((resolve, reject) => {

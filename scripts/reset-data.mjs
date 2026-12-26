@@ -12,7 +12,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
-  countSongs,
+  ensureDir,
+  setMeta,
   getSettings,
   insertSong,
   listAllSongs,
@@ -30,7 +31,7 @@ import { writeStaticExports } from '../server/lib/export.mjs'
 function parseArgs(argv) {
   const args = {
     dataDir: process.env.DATA_DIR ?? 'server/data',
-    staticDir: process.env.STATIC_DIR ?? 'dist',
+    staticDir: null,
     yes: false,
   }
   for (let i = 0; i < argv.length; i++) {
@@ -61,12 +62,12 @@ if (args.help) {
   --streamer <名字>            顺便设置主播名
   --live <链接>                顺便设置直播间链接
   --data-dir <目录>            数据目录，默认 server/data
-  --static-dir <目录>          构建产物目录，默认 dist（导入后会同步再生 list.txt）`)
+  --static-dir <目录>          额外导出目录（默认只写数据目录下的 exports）`)
   process.exit(0)
 }
 
 const dataDir = resolve(process.cwd(), args.dataDir)
-const staticDir = resolve(process.cwd(), args.staticDir)
+const exportDir = join(dataDir, 'exports')
 const dbPath = join(dataDir, 'songlist.db')
 
 if (!existsSync(dbPath)) {
@@ -111,47 +112,47 @@ try {
     process.exit(0)
   }
 
-  if (args.clearAll) {
-    if (!needYes('清空全部数据')) process.exit(1)
-    const backup = createBackup(db, join(dataDir, 'backups'), 'before-clear-all')
-    db.exec('DELETE FROM songs')
-    db.exec('UPDATE settings SET value = \'\'')
-    db.exec('DELETE FROM profile')
-    console.log(`✓ 已清空歌曲、主播资料与站点设置（备份：${backup.file}）`)
-  } else if (args.clearSongs) {
-    if (!needYes('清空曲库')) process.exit(1)
-    const total = countSongs(db)
-    const backup = createBackup(db, join(dataDir, 'backups'), 'before-clear')
-    db.exec('DELETE FROM songs')
-    console.log(`✓ 已清空 ${total} 首歌（备份：${backup.file}）`)
-  }
-
+  let parsed
+  let file
   if (args.import) {
-    const file = resolve(process.cwd(), args.import)
+    file = resolve(process.cwd(), args.import)
     if (!existsSync(file)) {
       console.error(`找不到文件：${file}`)
       process.exit(1)
     }
-    const parsed = parseListTxt(readFileSync(file, 'utf8'))
+    parsed = parseListTxt(readFileSync(file, 'utf8'))
     if (!parsed.songs.length) {
       console.error('这个文件里没解析出任何歌曲，检查一下是不是表格导出的制表符文本。')
       process.exit(1)
     }
-    if (args.replace) {
-      if (!needYes('覆盖导入（会清空现有歌曲）')) process.exit(1)
-      const backup = createBackup(db, join(dataDir, 'backups'), 'before-replace')
-      db.exec('DELETE FROM songs')
-      console.log(`  已清空旧数据（备份：${backup.file}）`)
-    }
+  }
 
-    // 整行一致才算重复（跳过）；歌名+歌手相同但其他字段不同的照样导入，只提示
-    const existing = new Set(listAllSongs(db).map((song) => songKey(song)))
-    const existingLoose = new Set(listAllSongs(db).map((song) => songLooseKey(song)))
-    let added = 0
-    let duplicated = 0
-    const similar = []
-    db.exec('BEGIN')
-    try {
+  if (args.clearAll && !needYes('清空全部数据')) process.exit(1)
+  if (args.clearSongs && !needYes('清空曲库')) process.exit(1)
+  if (args.replace && args.import && !needYes('覆盖导入')) process.exit(1)
+
+  const replacing = args.replace && args.import
+  if (args.clearAll || args.clearSongs || replacing) {
+    const reason = args.clearAll ? 'before-clear-all' : args.clearSongs ? 'before-clear' : 'before-replace'
+    const backup = createBackup(db, join(dataDir, 'backups'), reason)
+    console.log(`  变更前备份：${backup.file}`)
+  }
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (args.clearAll || args.clearSongs || replacing) db.exec('DELETE FROM songs')
+    if (args.clearAll) {
+      db.exec("UPDATE settings SET value = ''")
+      db.exec('DELETE FROM profile')
+    }
+    setMeta(db, 'seed_status', 'done')
+    if (parsed) {
+      // 整行一致才算重复（跳过）；歌名+歌手相同但其他字段不同的照样导入，只提示
+      const existing = new Set(listAllSongs(db).map((song) => songKey(song)))
+      const existingLoose = new Set(listAllSongs(db).map((song) => songLooseKey(song)))
+      let added = 0
+      let duplicated = 0
+      const similar = []
       let position = nextPosition(db)
       for (const song of parsed.songs) {
         const key = songKey(song)
@@ -166,38 +167,39 @@ try {
         position++
         added++
       }
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+      if (args.streamer) saveSettings(db, { streamerName: args.streamer })
+      else if (parsed.meta.streamerName) saveSettings(db, { streamerName: parsed.meta.streamerName })
+      if (args.live) saveSettings(db, { liveUrl: args.live })
+      else if (parsed.meta.liveUrl) saveSettings(db, { liveUrl: parsed.meta.liveUrl })
 
-    if (args.streamer) saveSettings(db, { streamerName: args.streamer })
-    else if (parsed.meta.streamerName) saveSettings(db, { streamerName: parsed.meta.streamerName })
-    if (args.live) saveSettings(db, { liveUrl: args.live })
-    else if (parsed.meta.liveUrl) saveSettings(db, { liveUrl: parsed.meta.liveUrl })
+      // 文件旁边如果有同名 profile.json，一并导入
+      const profileFile = join(file, '..', 'profile.json')
+      if (existsSync(profileFile)) {
+        try {
+          saveProfile(db, JSON.parse(readFileSync(profileFile, 'utf8')))
+          console.log('  同时导入了同目录下的 profile.json')
+        } catch {
+          console.log('  同目录的 profile.json 格式有问题，已跳过')
+        }
+      }
 
-    // 文件旁边如果有同名 profile.json，一并导入
-    const profileFile = join(file, '..', 'profile.json')
-    if (existsSync(profileFile)) {
-      try {
-        saveProfile(db, JSON.parse(readFileSync(profileFile, 'utf8')))
-        console.log('  同时导入了同目录下的 profile.json')
-      } catch {
-        console.log('  同目录的 profile.json 格式有问题，已跳过')
+      console.log(`✓ 导入完成：新增 ${added} 首，整行重复跳过 ${duplicated} 首`)
+      if (similar.length) {
+        console.log(`  注意：有 ${similar.length} 首与库里已有歌曲同名同歌手（已照常导入，请自行核对是否重复）：`)
+        for (const item of similar.slice(0, 10)) console.log(`    · ${item}`)
+        if (similar.length > 10) console.log(`    … 还有 ${similar.length - 10} 首`)
       }
     }
-
-    console.log(`✓ 导入完成：新增 ${added} 首，整行重复跳过 ${duplicated} 首`)
-    if (similar.length) {
-      console.log(`  注意：有 ${similar.length} 首与库里已有歌曲同名同歌手（已照常导入，请自行核对是否重复）：`)
-      for (const item of similar.slice(0, 10)) console.log(`    · ${item}`)
-      if (similar.length > 10) console.log(`    … 还有 ${similar.length - 10} 首`)
-    }
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
   }
 
-  const exported = writeStaticExports(db, staticDir, { silent: true })
-  if (exported) console.log(`  已同步再生静态文件：${join(staticDir, 'list.txt')}`)
+  ensureDir(exportDir)
+  const exported = writeStaticExports(db, exportDir)
+  if (exported) console.log(`  已同步再生静态文件：${join(exportDir, 'list.txt')}`)
+  if (args.staticDir) writeStaticExports(db, resolve(args.staticDir))
 
   console.log('')
   console.log('当前数据：')
