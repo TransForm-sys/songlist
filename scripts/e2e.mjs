@@ -43,7 +43,11 @@ if (!process.argv[2]) {
       DATA_DIR: DATA,
       STATIC_DIR: STATIC,
       PORT: String(PORT),
+      ADMIN_USER: 'admin',
+      ADMIN_PASSWORD_HASH: '',
       ADMIN_PASSWORD: 'e2e-1234',
+      COOKIE_SECURE: '0',
+      HOST: '127.0.0.1',
       LOG_LEVEL: 'silent',
     },
     stdio: 'ignore',
@@ -73,18 +77,25 @@ const check = (label, ok, extra = '') => {
 }
 
 /* 先把站点设置写好：公告、备案号都要在页面上出现，才能验到 */
+const origin = new URL(BASE).origin
 let cookie = ''
 if (!process.argv[2]) {
   try {
     const login = await fetch(`${BASE}api/auth/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin },
       body: JSON.stringify({ username: 'admin', password: 'e2e-1234' }),
     })
     cookie = (login.headers.get('set-cookie') ?? '').split(';')[0]
+    const changed = await fetch(`${BASE}api/admin/password`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin, cookie },
+      body: JSON.stringify({ currentPassword: 'e2e-1234', newPassword: 'songlist-e2e-2026' }),
+    })
+    if (!changed.ok) throw new Error(`临时账号改密失败：${changed.status}`)
     await fetch(`${BASE}api/admin/settings`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json', cookie },
+      headers: { 'content-type': 'application/json', origin, cookie },
       body: JSON.stringify({
         streamerName: '临小渺',
         liveUrl: 'https://live.bilibili.com/123456',
@@ -98,7 +109,7 @@ if (!process.argv[2]) {
   }
 }
 
-const page = await launchPage({ outDir: OUT, port: 9333, width: 1280, height: 900 })
+const page = await launchPage({ outDir: OUT, port: 19333, width: 1280, height: 900 })
 await page.cdp.send('Browser.grantPermissions', {
   origin: BASE.replace(/\/$/, ''),
   permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
@@ -120,20 +131,30 @@ await page.goto(BASE, { waitMs: 2000 })
 const boot = await page.run(`
   const rows = document.querySelectorAll('.song-row')
   const r0 = rows[0]
+  const title = r0.querySelector('.title-text')
+  const singer = r0.querySelector('.row-sub')
+  const left = title.getBoundingClientRect()
+  const right = singer.getBoundingClientRect()
   return {
     title: document.querySelector('.title-row h1')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
     total: document.querySelector('.title-row .total')?.textContent.trim() ?? '',
     hasHead: Boolean(document.querySelector('.list-head')),
     rows: rows.length,
-    index: r0?.querySelector('.row-index')?.textContent ?? '',
-    firstSub: r0?.querySelector('.row-sub')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+    firstTitle: title.textContent.trim(),
+    firstSinger: singer.textContent.trim(),
+    singleLine: !r0.querySelector('.row-index') && left.right <= right.left &&
+      Math.abs((left.top + left.bottom) - (right.top + right.bottom)) < 2,
     side: document.documentElement.dataset.side,
     theme: document.documentElement.dataset.theme,
   }
 `)
 check('首屏标题与总数', boot.title.startsWith('歌单') && boot.total === String(TOTAL), `${boot.title} / ${boot.total}`)
 check('没有表头行', boot.hasHead === false)
-check('行结构：编号 + 副行', boot.index === '001' && boot.firstSub.includes('·'), `${boot.index} | ${boot.firstSub}`)
+check(
+  '歌名和歌手左右同排',
+  boot.singleLine && boot.firstTitle === FIRST_TITLE && boot.firstSinger === seed.songs[0].singer,
+  `${boot.firstTitle} | ${boot.firstSinger}`,
+)
 await page.shot('01-first-screen')
 
 /* ------------------------------ 搜索 ------------------------------ */
@@ -220,7 +241,7 @@ await sleep(400)
 if (cookie) {
   const created = await fetch(`${BASE}api/admin/songs`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', cookie },
+    headers: { 'content-type': 'application/json', origin, cookie },
     body: JSON.stringify({
       title: '测试用SC曲',
       singer: '测试',
@@ -289,7 +310,7 @@ check('刷新后主题保持', themeReload === themeAfter.now, themeReload)
 if (cookie) {
   await fetch(`${BASE}api/admin/settings`, {
     method: 'PUT',
-    headers: { 'content-type': 'application/json', cookie },
+    headers: { 'content-type': 'application/json', origin, cookie },
     body: JSON.stringify({
       settings: {
         backgroundVideo: '/missing-dark-video.mp4',
@@ -335,7 +356,7 @@ if (cookie) {
 
   await fetch(`${BASE}api/admin/settings`, {
     method: 'PUT',
-    headers: { 'content-type': 'application/json', cookie },
+    headers: { 'content-type': 'application/json', origin, cookie },
     body: JSON.stringify({ settings: { backgroundVideo: '', backgroundVideoLight: '' } }),
   })
   await page.goto(BASE, { waitMs: 700 })
@@ -412,10 +433,10 @@ await sleep(500)
 const virt = await page.run(`
   return {
     domRows: document.querySelectorAll('.song-row').length,
-    firstIndex: document.querySelector('.song-row .row-index')?.textContent ?? '',
+    firstId: document.querySelector('.song-row')?.dataset.songId ?? '',
   }
 `)
-check('滚到很后面也只渲染少量行', virt.domRows > 0 && virt.domRows < 40, `${virt.domRows} 行，首行 ${virt.firstIndex}`)
+check('滚到很后面也只渲染少量行', virt.domRows > 0 && virt.domRows < 40, `${virt.domRows} 行，首行 ${virt.firstId}`)
 await page.shot('09-scrolled')
 
 /* ------------------------------ 手机视口 ------------------------------ */
@@ -431,7 +452,7 @@ const mobile = await page.run(`
   }
 `)
 const ratio = Math.round((mobile.listH / mobile.vh) * 100)
-check('手机端：无表头、行高 72', mobile.hasHead === false && mobile.rowHeight === 72, `${mobile.rowHeight}px`)
+check('手机端：无表头、行高 52', mobile.hasHead === false && mobile.rowHeight === 52, `${mobile.rowHeight}px`)
 check('手机端：列表占屏 ≥ 55%', ratio >= 55, `${ratio}%`)
 check('手机端：隐藏左右切换', mobile.switchHidden === true)
 await page.shot('10-mobile')

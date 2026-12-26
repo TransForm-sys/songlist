@@ -23,7 +23,7 @@ export const config = {
     siteTitle: '歌单',
     /** 标题后缀，最终显示成「XXX 的歌单」 */
     titleSuffix: '的歌单',
-    searchPlaceholder: '搜索歌名 / 歌手，支持拼音（如 dukou、渡口）',
+    searchPlaceholder: '搜索歌名、歌手或拼音',
     copyAction: '点歌',
     copyDone: '已复制，粘贴到直播间就能点歌',
     copyFailed: '复制失败，请手动复制歌名',
@@ -33,7 +33,6 @@ export const config = {
     emptyListTitle: '当前歌单还没有可用歌曲',
     retry: '重试',
     loadingText: '正在加载歌单…',
-    noticeLabel: '公告',
     /** 头部右上角的直播间入口 */
     liveAction: '直播间',
     /** 标题行右侧的随机选歌 */

@@ -6,7 +6,6 @@ import type { Song } from '../types'
 
 const props = defineProps<{
   songs: Song[]
-  copyHint: string
   showSc?: boolean
   /** 刚被「随机一首」选中的歌，短暂高亮 */
   highlightId?: number | null
@@ -17,8 +16,8 @@ const emit = defineEmits<{
   scroll: [scrollTop: number]
 }>()
 
-/** 行高由 CSS 变量控制（桌面 76 / 手机 72），这里读出来喂给虚拟列表 */
-const rowHeight = ref(76)
+/** 行高由 CSS 变量控制（桌面 54 / 手机 52），这里读出来喂给虚拟列表 */
+const rowHeight = ref(54)
 const source = computed(() => props.songs)
 
 function syncRowHeight() {
@@ -39,11 +38,6 @@ function handleScroll() {
   onScroll()
   const el = containerRef.value
   if (el) emit('scroll', el.scrollTop)
-}
-
-/** 行首序号：001 / 002，跟原站一致 */
-function padIndex(index: number) {
-  return String(index + 1).padStart(3, '0')
 }
 
 onMounted(() => {
@@ -75,11 +69,9 @@ defineExpose({ scrollToTop, scrollToIndex })
         @keydown.enter.prevent="emit('pick', row.item)"
         @keydown.space.prevent="emit('pick', row.item)"
       >
-        <span class="row-index">{{ padIndex(row.index) }}</span>
-
         <span class="row-main">
           <span class="row-title">
-            {{ row.item.title }}
+            <span class="title-text" :title="row.item.title">{{ row.item.title }}</span>
             <!-- 需要额外条件的曲目：只给图标，不给文字（页面上不出现付费类字眼） -->
             <span
               v-if="isPaidSong(row.item.note)"
@@ -101,18 +93,8 @@ defineExpose({ scrollToTop, scrollToIndex })
             <span v-if="row.item.isNew" class="new-badge">新</span>
             <span v-if="showSc && row.item.sc" class="tag sc" :title="row.item.sc">SC</span>
           </span>
-          <span class="row-sub">
-            <template v-if="row.item.singer">{{ row.item.singer }}</template>
-            <template v-if="row.item.singer && row.item.language"><span class="dot">·</span></template>
-            <template v-if="row.item.language">{{ row.item.language }}</template>
-            <template v-if="(row.item.singer || row.item.language) && row.item.genre">
-              <span class="dot">·</span>
-            </template>
-            <template v-if="row.item.genre">{{ row.item.genre }}</template>
-          </span>
+          <span class="row-sub" :title="row.item.singer">{{ row.item.singer }}</span>
         </span>
-
-        <span class="row-copy-hint">{{ copyHint }}</span>
       </div>
     </div>
   </div>

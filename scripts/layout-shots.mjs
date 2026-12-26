@@ -95,7 +95,7 @@ const check = (label, ok, extra = '') => {
 }
 
 /* ---------------- 桌面 ---------------- */
-const desk = await launchPage({ outDir: OUT, port: 9351, width: 1440, height: 960 })
+const desk = await launchPage({ outDir: OUT, port: 19351, width: 1440, height: 960 })
 // headless 默认没有剪贴板权限，不授的话「随机一首」会走到「复制失败」分支
 await desk.cdp.send('Browser.grantPermissions', {
   origin: BASE,
@@ -114,7 +114,7 @@ const d1 = await desk.run(`
     rowHeight: r0 ? Math.round(r0.getBoundingClientRect().height) : 0,
     firstTitle: r0 ? r0.querySelector('.row-title').textContent.trim().slice(0, 10) : '',
     firstSub: r0 ? r0.querySelector('.row-sub').textContent.replace(/\\s+/g, ' ').trim() : '',
-    firstIndex: r0 ? r0.querySelector('.row-index').textContent : '',
+    firstId: r0?.dataset.songId ?? '',
     footerLines: (() => {
       const el = document.querySelector('.side-foot-meta')
       if (!el) return 0
@@ -133,11 +133,11 @@ const d1 = await desk.run(`
 
 check('侧栏默认在右', d1.side === 'right', d1.side)
 check('列表没有表头', d1.hasHead === false)
-check('行高 ≈ 76px', Math.abs(d1.rowHeight - 76) <= 2, `${d1.rowHeight}px`)
+check('行高 ≈ 54px', Math.abs(d1.rowHeight - 54) <= 2, `${d1.rowHeight}px`)
 check(
-  '行结构：编号 + 歌名 + 副行',
-  Boolean(d1.firstIndex && d1.firstTitle && d1.firstSub),
-  `${d1.firstIndex} | ${d1.firstTitle} | ${d1.firstSub}`,
+  '行结构：歌曲 ID、歌名和歌手',
+  Boolean(d1.firstId && d1.firstTitle && d1.firstSub),
+  `${d1.firstId} | ${d1.firstTitle} | ${d1.firstSub}`,
 )
 check('页脚备案号单行显示', d1.footerLines <= 1, `${d1.footerLines} 行`)
 check('页脚含公安备案号', d1.footer.includes('京公网安备00000000000000号'), d1.footer)
@@ -147,7 +147,7 @@ check(
   d1.policeHref.includes('#/query/webSearch?code=00000000000000'),
   d1.policeHref,
 )
-check('桌面侧栏宽 520px', Math.abs(d1.sideWidth - 520) <= 2, `${d1.sideWidth}px`)
+check('桌面侧栏宽 516px', Math.abs(d1.sideWidth - 516) <= 2, `${d1.sideWidth}px`)
 const profile = await (await fetch(`${BASE}/api/profile`)).json().catch(() => null)
 const hasAvatar = Boolean(profile?.avatar)
 check(
@@ -229,7 +229,7 @@ await desk.shot('05-random')
 await desk.close()
 
 /* ---------------- 手机 ---------------- */
-const mob = await launchPage({ outDir: OUT, port: 9352, width: 390, height: 844 })
+const mob = await launchPage({ outDir: OUT, port: 19352, width: 390, height: 844 })
 await mob.goto(`${BASE}/`, { waitMs: 2200 })
 
 const m1 = await mob.run(`
@@ -247,7 +247,7 @@ const m1 = await mob.run(`
     rows: document.querySelectorAll('.song-row').length,
   }
 `)
-check('手机端行高 ≈ 72px', Math.abs(m1.rowHeight - 72) <= 2, `${m1.rowHeight}px`)
+check('手机端行高 ≈ 52px', Math.abs(m1.rowHeight - 52) <= 2, `${m1.rowHeight}px`)
 const ratio = Math.round((m1.listH / m1.viewportH) * 100)
 check('手机端列表占屏 ≥ 55%', ratio >= 55, `${m1.listH}px / ${m1.viewportH}px = ${ratio}%（可见 ${m1.rows} 行 DOM）`)
 check('手机端公告默认折叠成一行', m1.noticeLines <= 1, `${m1.noticeLines} 行`)

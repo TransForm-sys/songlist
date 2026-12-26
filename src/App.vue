@@ -70,7 +70,7 @@ function bgStyleOf(url: string) {
   const x = meta.value.backgroundPositionX ?? 'center'
   return {
     backgroundImage: `url("${url}")`,
-    backgroundPosition: `${x} ${y}`,
+    backgroundPosition: `var(--bg-${x}, ${x}) ${y}`,
   }
 }
 
@@ -242,7 +242,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="stage" :class="{ 'is-compact': compact, 'has-video': showVideoBg }">
+  <div class="stage" :class="{ 'is-compact': compact }">
     <!-- 深浅色各一层背景，切换主题时交叉淡入淡出，不会硬切 -->
     <div
       class="stage-bg is-dark-layer"
@@ -335,43 +335,30 @@ onMounted(() => {
           </button>
         </div>
 
-        <div class="title-row collapsible">
-          <h1>
-            歌单<span class="total">{{ countLabel }}</span>
-          </h1>
-          <button type="button" class="random-button" data-testid="random-pick" @click="pickRandom">
-            随机一首
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M4 7h3l3 5 3-5h3M4 17h3l3-5 3 5h3" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M16 5l4 2-4 2M16 15l4 2-4 2" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>
-        </div>
-
-        <p
+        <button
           v-if="meta.notice"
+          type="button"
+          :aria-expanded="noticeOpen"
           class="notice collapsible"
           :class="{ 'is-open': noticeOpen }"
           data-testid="notice"
           @click="noticeOpen = !noticeOpen"
         >
-          <span class="notice-label">{{ text.noticeLabel }}</span>
           <span class="notice-text">{{ meta.notice }}</span>
-        </p>
+        </button>
 
-        <!-- 带礼物盒图标的曲目点歌有额外要求；这里只说"额外要求"，不出现付费类字眼 -->
-        <p v-if="hasPaidSongs" class="paid-note" data-testid="paid-note">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path d="M4 10h16v9.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" stroke-linejoin="round" />
-            <path d="M2.5 6.5h19V10h-19z" stroke-linejoin="round" />
-            <path d="M12 6.5V20.5" />
-            <path
-              d="M12 6.5C10.4 6.5 9 5.4 9 4.1S10 1.9 11 1.9s1 1.5 1 4.6zM12 6.5c1.6 0 3-1.1 3-2.4S14 1.9 13 1.9s-1 1.5-1 4.6z"
-              stroke-linejoin="round"
-            />
-          </svg>
-          带此图标的曲目点歌有额外要求，详见直播间规则
-        </p>
+        <div class="title-row collapsible">
+          <h1>
+            {{ text.siteTitle }}<span class="song-count"><span class="total">{{ countLabel }}</span> 首</span>
+          </h1>
+          <button type="button" class="random-button" data-testid="random-pick" @click="pickRandom">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 7h3l3 5 3-5h3M4 17h3l3-5 3 5h3" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M16 5l4 2-4 2M16 15l4 2-4 2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            {{ text.randomAction }}
+          </button>
+        </div>
 
         <div class="tool-row">
           <SearchField v-model="query" :placeholder="text.searchPlaceholder" />
@@ -380,15 +367,16 @@ onMounted(() => {
             <button
               type="button"
               class="filter-button"
-              :class="{ 'is-active': activeFilterCount > 0 }"
               data-testid="filter-toggle"
               @click="filterOpen = !filterOpen"
             >
-              筛选
-              <span v-if="activeFilterCount > 0" class="badge">{{ activeFilterCount }}</span>
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M3 7h4m4 0h10M3 17h10m4 0h4" stroke-linecap="round" />
+                <circle cx="9" cy="7" r="2.3" />
+                <circle cx="15" cy="17" r="2.3" />
               </svg>
+              {{ text.filterLabel }}
+              <span v-if="activeFilterCount > 0" class="badge">{{ activeFilterCount }}</span>
             </button>
 
             <FilterPanel
@@ -410,6 +398,22 @@ onMounted(() => {
               @close="filterOpen = false"
             />
           </div>
+        </div>
+
+        <div class="song-hints">
+          <span>点击歌曲，复制{{ text.copyAction }}口令</span>
+          <span v-if="hasPaidSongs" class="paid-note" data-testid="paid-note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M4 10h16v9.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" stroke-linejoin="round" />
+              <path d="M2.5 6.5h19V10h-19z" stroke-linejoin="round" />
+              <path d="M12 6.5V20.5" />
+              <path
+                d="M12 6.5C10.4 6.5 9 5.4 9 4.1S10 1.9 11 1.9s1 1.5 1 4.6zM12 6.5c1.6 0 3-1.1 3-2.4S14 1.9 13 1.9s-1 1.5-1 4.6z"
+                stroke-linejoin="round"
+              />
+            </svg>
+            特殊曲目请看直播间规则
+          </span>
         </div>
       </header>
 
@@ -438,7 +442,6 @@ onMounted(() => {
         <SongList
           ref="listRef"
           :songs="filteredSongs"
-          :copy-hint="`单击${text.copyAction}`"
           :show-sc="hasScSongs"
           :highlight-id="highlightId"
           @pick="onPick"
@@ -468,14 +471,6 @@ onMounted(() => {
               />
             </svg>
           </button>
-
-          <span class="side-foot-hint">
-            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="4" y="4" width="16" height="16" rx="3" />
-              <path d="M8 9h8M8 13h5" stroke-linecap="round" />
-            </svg>
-            单击任意一行即可复制点歌内容
-          </span>
 
           <!-- 页脚只放备案信息；数据来源仍可通过 data-source 属性查（自动化测试用，不上屏） -->
           <span class="side-foot-meta" :data-source="dataSource ?? 'none'">
