@@ -143,7 +143,59 @@ onUnmounted(() => document.removeEventListener('visibilitychange', syncMotion))
   transform-origin: 8% 16%;
   animation: breeze-fly 7.6s ease-in-out -1.8s infinite;
 }
-.breeze-char { background-image: url("../assets/breeze/char.webp"); }
+.breeze-char {
+  background-image: url("../assets/breeze/char.webp");
+  transform-origin: 50% 91%;
+  animation: breeze-breathe 9.6s ease-in-out -1.3s infinite;
+}
+
+/* 羽毛与眼部都按人物原画 1600 × 1550 定位，跟随肩颈一起移动。 */
+.breeze-char::before {
+  content: "";
+  position: absolute;
+  left: 55%;
+  top: calc(100% * 40 / 1550);
+  width: 20%;
+  aspect-ratio: 1;
+  background: url("../assets/breeze/plume.webp") center / contain no-repeat;
+  transform-origin: 27% 91%;
+  animation: breeze-plume 7.6s ease-in-out -2s infinite;
+}
+
+.breeze-char::after {
+  content: "";
+  position: absolute;
+  left: 36.25%;
+  top: calc(100% * 636 / 1550);
+  width: 22.5%;
+  aspect-ratio: 360 / 156;
+  background: url("../assets/breeze/blink.webp") 0 0 / 600% 100% no-repeat;
+  animation: breeze-blink 16s steps(5) infinite;
+}
+
+@keyframes breeze-breathe {
+  0%, 100% { transform: rotate(-.16deg) scaleY(.997); }
+  21% { transform: rotate(.24deg) scaleY(1.007); }
+  50% { transform: rotate(.07deg) scaleY(.996); }
+  71% { transform: rotate(-.28deg) scaleY(1.006); }
+}
+
+@keyframes breeze-plume {
+  0%, 100% { transform: rotate(-1.6deg); }
+  33% { transform: rotate(3.6deg); }
+  62% { transform: rotate(-1deg); }
+  78% { transform: rotate(1.5deg); }
+}
+
+/* 横排六帧，首帧透明，直接露出原画。第二次眨眼后紧跟一次短眨。 */
+@keyframes breeze-blink {
+  0%, 10%, 11.8%, 38%, 39.8%, 40.7%, 42.2%, 74%, 75.8%, 100% {
+    background-position-x: 0%;
+  }
+  10.6%, 10.9%, 38.6%, 38.9%, 41.2%, 41.4%, 74.6%, 74.9% {
+    background-position-x: 100%;
+  }
+}
 .breeze-bank, .breeze-edge {
   background-image: url("../assets/breeze/bank.webp");
   transform-origin: 45% 94%;
@@ -247,12 +299,12 @@ onUnmounted(() => document.removeEventListener('visibilitychange', syncMotion))
   85% { opacity: .17; }
   100% { opacity: 0; transform: translate(6vw, -8vh) scale(1); }
 }
-.breeze[data-paused] *, .breeze[data-paused] *::before {
+.breeze[data-paused] *, .breeze[data-paused] *::before, .breeze[data-paused] *::after {
   animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {
-  .breeze *, .breeze *::before { animation: none; }
-  .breeze-glint, .breeze-petal { display: none; }
+  .breeze *, .breeze *::before, .breeze *::after { animation: none; }
+  .breeze-glint, .breeze-petal, .breeze-char::after { display: none; }
 }
 @media (min-width: 768px) {
   :root[data-side="left"] .breeze { transform: scaleX(-1); }
