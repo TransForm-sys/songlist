@@ -32,7 +32,6 @@ export const config = {
     emptyHint: '试试清空搜索或筛选条件',
     emptyListTitle: '当前歌单还没有可用歌曲',
     retry: '重试',
-    loadingText: '正在加载歌单…',
     /** 头部右上角的直播间入口 */
     liveAction: '直播间',
     /** 标题行右侧的随机选歌 */

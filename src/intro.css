@@ -1,0 +1,283 @@
+/* 挂载前和歌单请求期间共用同一张首屏图。 */
+.breeze-art::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: url('./assets/breeze/intro.webp') center / contain no-repeat;
+}
+
+.is-preview .breeze-art::before {
+  opacity: 1;
+}
+
+.is-preview .breeze-piece {
+  opacity: 0;
+}
+
+.breeze-art::before,
+.breeze-piece {
+  transition: opacity 0.35s;
+}
+
+.breeze-art {
+  transition: transform 0.5s ease, height 0.5s ease;
+}
+
+#app > .breeze .breeze-art,
+.is-loading .breeze-art {
+  transform: translateX(-34%) translateX(3vw);
+}
+
+.song-intro {
+  --ink: #fffaf4;
+  --shade: #201d58;
+  --wash: #211b518c;
+  --center: 76%;
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--ink);
+  background: radial-gradient(ellipse 42% 70% at var(--center) 45%, var(--shade), var(--wash) 35%, transparent 90%);
+  transition: opacity 0.32s, visibility 0s;
+}
+
+:root[data-theme='light'] .song-intro {
+  --ink: #283f6d;
+  --shade: #fff5f4;
+  --wash: #fffaff8f;
+}
+
+@media (min-width: 768px) {
+  :root[data-side='left'] .song-intro {
+    --center: 24%;
+  }
+}
+
+.intro-content {
+  position: absolute;
+  top: 45%;
+  left: var(--center);
+  transform: translate(-50%, -50%);
+  text-align: center;
+  white-space: nowrap;
+  text-shadow: 0 2px 16px var(--shade);
+}
+
+.intro-record {
+  position: relative;
+  width: clamp(150px, min(17vw, 29vh), 286px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  margin: 0 auto clamp(26px, 5vh, 54px);
+  background: conic-gradient(from 75deg, #2c3464, #505a9d 11%, #abb6f3 15%, #d7e5ff 18%,
+    #9096de 20%, #384573 27%, #252859 39%, #626ba6 58%, #dbd9ff 67%,
+    #ffebdd 68%, #656cac 73%, #2c3464 95%);
+  box-shadow: 0 18px 32px #14154242, 0 0 0 1px #ffffffaa, 0 0 0 8px #ffffff17,
+    0 0 0 9px #ffffff60, inset 0 2px 3px white, inset 0 -2px 5px #d6edff;
+}
+
+.intro-grooves,
+.intro-label,
+.intro-label::after {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.intro-grooves {
+  inset: 3%;
+  background:
+    repeating-radial-gradient(circle closest-side, #11163155 0 1px, #ffffff26 1.4px 2px, transparent 2px 3px),
+    conic-gradient(transparent 6%, #ffdee888 15%, transparent 26% 56%, #96eaff80 64%, transparent 77%);
+  animation: record-spin 8s linear infinite;
+}
+
+.intro-label {
+  inset: 27%;
+  background: url('./assets/breeze/intro.webp') 14% 100% / 760% auto no-repeat, #949ad0;
+  box-shadow: 0 0 0 2px #141a46, 0 0 0 4px #ffffff55, 0 0 0 8px #151a3d52;
+  animation: record-spin 10s linear infinite;
+}
+
+.intro-label::after {
+  content: '';
+  inset: 44%;
+  background: #333564;
+  box-shadow: 0 0 0 2px #f8eeed;
+}
+
+.intro-record::before,
+.intro-record::after {
+  content: '';
+  position: absolute;
+  top: 4%;
+  right: 2%;
+  width: 13%;
+  aspect-ratio: 1;
+  background: #fff;
+  clip-path: polygon(50% 0, 62% 36%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+  animation: record-glint 1.8s ease-in-out infinite alternate;
+}
+
+.intro-record::after {
+  inset: auto auto 12% 0;
+  width: 9%;
+  background: #fff5d9;
+  animation-delay: -1s;
+}
+
+.intro-title {
+  font: 500 clamp(28px, 2.65vw, 46px)/1.45 'Noto Serif SC', 'Songti SC', STSong, serif;
+  letter-spacing: 0.12em;
+  padding-left: 0.12em;
+}
+
+.intro-caption,
+.intro-caption span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.intro-caption {
+  gap: 16px;
+  margin-top: 18px;
+  font: 500 15px/1.5 var(--font, sans-serif);
+  letter-spacing: 0.32em;
+}
+
+.intro-caption span {
+  gap: 3px;
+  height: 24px;
+}
+
+.intro-caption span:last-child {
+  transform: scaleX(-1);
+}
+
+.intro-caption i {
+  width: 3px;
+  height: 7px;
+  border-radius: 4px;
+  background: currentColor;
+  animation: record-beat 0.64s ease-in-out infinite alternate;
+}
+
+.intro-caption i:nth-child(2) { height: 14px; animation-delay: -0.23s; }
+.intro-caption i:nth-child(3) { height: 21px; animation-delay: -0.46s; }
+.intro-caption i:nth-child(4) { height: 11px; animation-delay: -0.69s; }
+.intro-caption i:nth-child(5) { height: 18px; animation-delay: -0.92s; }
+.intro-caption i:nth-child(6) { height: 9px; animation-delay: -1.15s; }
+.intro-caption i:nth-child(7) { height: 5px; animation-delay: -1.38s; }
+
+@keyframes record-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes record-glint {
+  to { opacity: 0.6; transform: scale(0.66); }
+}
+
+@keyframes record-beat {
+  from { transform: scaleY(0.42); }
+  to { transform: scaleY(1.3); }
+}
+
+.song-intro[aria-hidden='true'] {
+  opacity: 0;
+  visibility: hidden;
+  transition-delay: 0s, 0.32s;
+}
+
+.song-intro[aria-hidden='true'] *,
+.song-intro[aria-hidden='true'] .intro-record::before,
+.song-intro[aria-hidden='true'] .intro-record::after {
+  animation-play-state: paused;
+}
+
+.stage .side {
+  animation: reveal-list 0.45s ease-out;
+}
+
+@keyframes reveal-list {
+  from { opacity: 0; transform: translateY(12px); }
+}
+
+@media (max-width: 767px) {
+  #app > .breeze .breeze-art,
+  .is-loading .breeze-art {
+    height: min(98vw, 48vh);
+    transform: translateX(-36%);
+    mask-image: linear-gradient(black 64%, transparent 98%);
+  }
+
+  .is-loading .stage-mask {
+    display: none;
+  }
+
+  .song-intro {
+    --center: 50%;
+    background: linear-gradient(transparent 24%, var(--wash) 50%, var(--shade) 140%);
+  }
+
+  .intro-content {
+    top: 66%;
+  }
+
+  .intro-record {
+    width: min(32vw, 18vh);
+    margin-bottom: clamp(20px, 3.8vh, 32px);
+  }
+
+  .intro-title {
+    font-size: clamp(24px, 6.6vw, 33px);
+  }
+
+  .intro-caption {
+    font-size: 13px;
+    margin-top: 11px;
+    gap: 11px;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .intro-content { top: 50%; }
+  .intro-record { width: 30vh; margin-bottom: 19px; }
+  .intro-title { font-size: 23px; }
+  .intro-caption { font-size: 12px; gap: 8px; margin-top: 6px; }
+  .intro-caption span { gap: 2px; }
+  .intro-caption i { width: 2px; }
+}
+
+@media (max-width: 767px) and (max-height: 500px) and (orientation: landscape) {
+  .song-intro {
+    --center: 75%;
+    background: radial-gradient(ellipse 45% 90% at 75% 50%, var(--shade), transparent);
+  }
+
+  #app > .breeze .breeze-art,
+  .is-loading .breeze-art {
+    left: 27%;
+    height: 100%;
+    transform: translateX(-34%);
+    mask-image: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .song-intro,
+  .song-intro .intro-caption i,
+  .intro-grooves,
+  .intro-label,
+  .intro-record::before,
+  .intro-record::after,
+  .stage .side,
+  .breeze-art,
+  .breeze-art::before,
+  .breeze-piece {
+    transition: none;
+    animation: none;
+  }
+}

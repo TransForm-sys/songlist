@@ -38,10 +38,30 @@
         document.documentElement.dataset.side = side
       })()
     </script>
+    <link rel="stylesheet" href="/src/intro.css" />
     <title>歌单</title>
   </head>
   <body>
-    <div id="app"></div>
+    <!-- 在应用脚本下载期间先绘制首屏。挂载后壁纸接管同一构图，唱片继续播放。 -->
+    <div id="app">
+      <div class="breeze is-preview" aria-hidden="true">
+        <div class="breeze-art"></div>
+      </div>
+    </div>
+    <div class="song-intro" role="status">
+      <div class="intro-content">
+        <div class="intro-record" aria-hidden="true">
+          <div class="intro-grooves"></div>
+          <div class="intro-label"></div>
+        </div>
+        <div class="intro-title">临小渺的歌单</div>
+        <div class="intro-caption">
+          <span aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          正在加载
+          <span aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

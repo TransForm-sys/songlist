@@ -716,7 +716,7 @@ a {
   gap: 6px;
 }
 
-/* 空状态 / 加载 / 失败 */
+/* 空状态 / 失败 */
 .state {
   flex: 1;
   display: flex;
@@ -744,21 +744,6 @@ a {
 
 .state .primary-button:hover {
   background: var(--control-hover);
-}
-
-.spinner {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 2px solid var(--line);
-  border-top-color: var(--muted);
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* ---------------------------------------------------------------

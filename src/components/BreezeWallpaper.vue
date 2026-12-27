@@ -1,5 +1,22 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import characterUrl from '../assets/breeze/char.webp'
+
+const props = defineProps<{ loading: boolean }>()
+const detailed = ref(false)
+
+// 先用合成图占位。确认使用默认壁纸后再请求分层素材，人物就绪后切换，歌单无需等待。
+watch(() => props.loading, async (loading) => {
+  if (loading) return
+  const character = new Image()
+  character.src = characterUrl
+  try {
+    await character.decode()
+    detailed.value = true
+  } catch {
+    // 高清图下载失败时继续使用合成图。
+  }
+}, { immediate: true })
 
 // 图层位置按同一张 1440 × 810 画布换算，缩放时保持发根与人物对齐。
 const layers = [
@@ -62,10 +79,10 @@ onUnmounted(() => document.removeEventListener('visibilitychange', syncMotion))
 </script>
 
 <template>
-  <div class="breeze" aria-hidden="true" :data-paused="paused || undefined">
+  <div class="breeze" :class="{ 'is-preview': !detailed }" aria-hidden="true" :data-paused="paused || undefined">
     <div class="breeze-art">
       <div
-        v-for="layer in layers"
+        v-for="layer in loading ? [] : layers"
         :key="layer.name"
         class="breeze-piece"
         :class="'breeze-' + layer.name"
@@ -77,7 +94,7 @@ onUnmounted(() => document.removeEventListener('visibilitychange', syncMotion))
         }"
       />
     </div>
-    <div class="breeze-piece breeze-edge" />
+    <div v-if="!loading" class="breeze-piece breeze-edge" />
     <div
       v-for="(petal, index) in petals"
       :key="index"

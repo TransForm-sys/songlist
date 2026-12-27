@@ -47,6 +47,12 @@ const { side, toggleSide } = useSide()
 const { show } = useToast()
 
 const text = config.text
+const loading = computed(() => status.value === 'idle' || status.value === 'loading')
+
+// 唱片位于挂载点外，重试时也使用同一段动画。
+watch(loading, (active) => {
+  document.querySelector('.song-intro')?.setAttribute('aria-hidden', String(!active))
+}, { immediate: true })
 
 const showProfile = ref(false)
 const filterOpen = ref(false)
@@ -108,10 +114,7 @@ const videoUrl = computed(() => {
   return darkVideo || (darkImage ? '' : lightVideo)
 })
 const posterUrl = computed(() => (isLightTheme.value ? lightBgUrl.value : darkBgUrl.value))
-// 等站点设置加载完成，避免有自定义背景时额外下载整套壁纸。
-const showBreeze = computed(
-  () => status.value === 'ready' && !hasAnyBgImage.value && !videoUrl.value,
-)
+const showBreeze = computed(() => !hasAnyBgImage.value && !videoUrl.value)
 
 /**
  * 什么时候真的放视频：
@@ -247,8 +250,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="stage" :class="{ 'is-compact': compact }">
-    <BreezeWallpaper v-if="showBreeze" />
+  <div class="stage" :class="{ 'is-compact': compact, 'is-loading': loading }">
+    <BreezeWallpaper v-if="showBreeze" :loading="status !== 'ready'" />
     <!-- 深浅色各一层背景，切换主题时交叉淡入淡出，不会硬切 -->
     <div
       v-else
@@ -286,7 +289,7 @@ onMounted(() => {
     />
     <div class="stage-mask" />
 
-    <main class="side">
+    <main v-if="!loading" class="side">
       <header class="side-head">
         <div class="brand-row">
           <span class="avatar">
@@ -418,12 +421,7 @@ onMounted(() => {
         </div>
       </header>
 
-      <div v-if="status === 'loading'" class="state">
-        <div class="spinner" />
-        <p>{{ text.loadingText }}</p>
-      </div>
-
-      <div v-else-if="status === 'error'" class="state">
+      <div v-if="status === 'error'" class="state">
         <p class="state-title">{{ error?.message ?? '歌单加载失败' }}</p>
         <p>请检查 public{{ config.listUrl }} 是否存在、格式是否正确。</p>
         <button type="button" class="primary-button" @click="load()">{{ text.retry }}</button>
@@ -501,7 +499,7 @@ onMounted(() => {
     </main>
 
     <ProfileModal
-      v-if="showProfile"
+      v-if="showProfile && !loading"
       :profile="profile"
       :name="displayName"
       :live-url="meta.liveUrl"
